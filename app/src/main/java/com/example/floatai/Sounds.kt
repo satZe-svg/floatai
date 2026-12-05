@@ -23,7 +23,9 @@ object Sounds {
 
     fun play(c: Context, s: Sound) {
         try {
-            if (s.uri.startsWith("synth:")) synth(s.uri.removePrefix("synth:")) else file(c, s.uri)
+            val vol = Prefs.int(c, "sbVol", 100).coerceIn(0, 100) / 100f
+            if (Prefs.str(c, "sbMode", "stack") == "single") stopAll()
+            if (s.uri.startsWith("synth:")) synth(s.uri.removePrefix("synth:"), vol) else file(c, s.uri, vol)
         } catch (e: Exception) { Toast.makeText(c, "Gagal memutar: ${e.message}", Toast.LENGTH_SHORT).show() }
     }
 
@@ -34,10 +36,10 @@ object Sounds {
         tracks.clear()
     }
 
-    private fun file(c: Context, uri: String) {
+    private fun file(c: Context, uri: String, vol: Float) {
         val mp = MediaPlayer()
         players.add(mp)
-        mp.setAudioAttributes(attrs)
+        mp.setAudioAttributes(attrs); mp.setVolume(vol, vol)
         mp.setDataSource(c.applicationContext, Uri.parse(uri))
         mp.setOnPreparedListener { it.start() }
         mp.setOnCompletionListener { players.remove(it); it.release() }
@@ -45,12 +47,12 @@ object Sounds {
         mp.prepareAsync()
     }
 
-    private fun synth(n: String) {
+    private fun synth(n: String, vol: Float) {
         val pcm = cache.getOrPut(n) { build(n) }
         val t = AudioTrack.Builder().setAudioAttributes(attrs)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(SR).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(maxOf(pcm.size * 2, 2048)).setTransferMode(AudioTrack.MODE_STATIC).build()
-        t.write(pcm, 0, pcm.size); t.play(); tracks.add(t)
+        t.write(pcm, 0, pcm.size); t.setVolume(vol); t.play(); tracks.add(t)
         ui.postDelayed({ if (tracks.remove(t)) try { t.release() } catch (_: Exception) {} }, pcm.size * 1000L / SR + 250)
     }
 

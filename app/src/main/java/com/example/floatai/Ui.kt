@@ -32,6 +32,10 @@ object T {
     private fun idx(c: Context) = Prefs.int(c, "accent", 0).coerceIn(0, accents.size - 1)
     fun a1(c: Context) = accents[idx(c)].first.toInt()
     fun a2(c: Context) = accents[idx(c)].second.toInt()
+    fun pair(i: Int): IntArray { val p = accents[i.coerceIn(0, accents.size - 1)]; return intArrayOf(p.first.toInt(), p.second.toInt()) }
+    fun surfaceA(c: Context) = (surface and 0xFFFFFF) or ((Prefs.int(c, "cardA", 100).coerceIn(30, 100) * 255 / 100) shl 24)
+    fun mix(a: Int, b: Int, t: Float) = Color.rgb(
+        (Color.red(a) * t + Color.red(b) * (1 - t)).toInt(), (Color.green(a) * t + Color.green(b) * (1 - t)).toInt(), (Color.blue(a) * t + Color.blue(b) * (1 - t)).toInt())
 }
 
 fun LinearLayout.put(v: View, w: Int = -1, h: Int = -2, mt: Int = 0, mb: Int = 0, ml: Int = 0, weight: Float = 0f): View {
@@ -116,7 +120,7 @@ object Ui {
     }
 
     fun card(c: Context): LinearLayout = LinearLayout(c).apply {
-        orientation = LinearLayout.VERTICAL; background = rect(c, T.surface, 20, T.stroke)
+        orientation = LinearLayout.VERTICAL; background = rect(c, T.surfaceA(c), 20, T.stroke)
         setPadding(dp(c, 16), dp(c, 16), dp(c, 16), dp(c, 16))
     }
 
@@ -167,6 +171,24 @@ object Ui {
         v.clipToOutline = true
     }
 
+    /** Latar panel melayang; transparansinya diatur pengguna (pref panelA). */
+    fun glass(c: Context): GradientDrawable =
+        rect(c, (T.glass and 0xFFFFFF) or ((Prefs.int(c, "panelA", 96).coerceIn(20, 100) * 255 / 100) shl 24), 26, T.stroke)
+
+    fun clipOval(v: View) {
+        v.outlineProvider = object : ViewOutlineProvider() { override fun getOutline(view: View, o: Outline) { o.setOval(0, 0, view.width, view.height) } }
+        v.clipToOutline = true
+    }
+
+    fun choice(c: Context, labels: List<String>, current: Int, onPick: (Int) -> Unit): HorizontalScrollView {
+        val row = LinearLayout(c); val views = ArrayList<TextView>()
+        labels.forEachIndexed { i, t ->
+            val ch = chip(c, t, i == current, 13f) { views.forEachIndexed { j, v -> chipStyle(c, v, j == i) }; onPick(i) }
+            views.add(ch); row.addView(ch, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = if (i == 0) 0 else dp(c, 6) })
+        }
+        return HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+    }
+
     fun animIn(v: View) {
         v.alpha = 0f; v.scaleX = .94f; v.scaleY = .94f; v.translationY = 40f
         v.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(200).setInterpolator(DecelerateInterpolator()).start()
@@ -214,6 +236,14 @@ class Ico(n: String, col: Int) : Drawable() {
             "home" -> { pl(4f, 11f, 12f, 4f, 20f, 11f); pl(6f, 10f, 6f, 20f, 18f, 20f, 18f, 10f) }
             "bot" -> { c.drawRoundRect(5f, 8f, 19f, 19f, 4f, 4f, p); fill { c.drawCircle(9.5f, 13.5f, 1.3f, p); c.drawCircle(14.5f, 13.5f, 1.3f, p) }; l(12f, 8f, 12f, 4f); l(2.5f, 12f, 5f, 12f); l(19f, 12f, 21.5f, 12f) }
             "play" -> fill { c.drawPath(Path().apply { moveTo(8f, 5f); lineTo(19f, 12f); lineTo(8f, 19f); close() }, p) }
+            "bolt" -> pl(13f, 2f, 5f, 13f, 11f, 13f, 10f, 22f, 19f, 10f, 13f, 10f, 13f, 2f)
+            "star" -> pl(12f, 3f, 14.35f, 9.26f, 21.03f, 9.56f, 15.8f, 13.74f, 17.58f, 20.19f, 12f, 16.5f, 6.42f, 20.19f, 8.2f, 13.74f, 2.97f, 9.56f, 9.65f, 9.26f, 12f, 3f)
+            "heart" -> c.drawPath(Path().apply { moveTo(12f, 20f); cubicTo(3f, 13.5f, 4f, 6f, 8.5f, 6f); cubicTo(10.5f, 6f, 11.5f, 7f, 12f, 8.5f); cubicTo(12.5f, 7f, 13.5f, 6f, 15.5f, 6f); cubicTo(20f, 6f, 21f, 13.5f, 12f, 20f); close() }, p)
+            "sparkle" -> pl(12f, 3f, 14f, 10f, 21f, 12f, 14f, 14f, 12f, 21f, 10f, 14f, 3f, 12f, 10f, 10f, 12f, 3f)
+            "up" -> pl(6f, 15f, 12f, 9f, 18f, 15f)
+            "down" -> pl(6f, 9f, 12f, 15f, 18f, 9f)
+            "image" -> { c.drawRoundRect(3f, 5f, 21f, 19f, 3f, 3f, p); c.drawCircle(8.5f, 10f, 1.6f, p); pl(3.5f, 17f, 9f, 12f, 13f, 16f, 16f, 13f, 20.5f, 17.5f) }
+            "grid" -> { c.drawRoundRect(4f, 4f, 10f, 10f, 1.5f, 1.5f, p); c.drawRoundRect(14f, 4f, 20f, 10f, 1.5f, 1.5f, p); c.drawRoundRect(4f, 14f, 10f, 20f, 1.5f, 1.5f, p); c.drawRoundRect(14f, 14f, 20f, 20f, 1.5f, 1.5f, p) }
             "edit" -> { pl(5f, 19f, 5f, 15f, 15f, 5f, 19f, 9f, 9f, 19f, 5f, 19f) }
         }
         c.restore()

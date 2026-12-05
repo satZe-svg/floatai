@@ -4,12 +4,16 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Sound(val name: String, val uri: String)
+data class Agent(val name: String, val type: String, val baseUrl: String, val model: String, val apiKey: String)
+data class Sound(val name: String, val uri: String, val color: Int = 0)
+data class Quick(val name: String, val text: String, val screen: Boolean)
 data class Msg(val role: String, val text: String, val image: String? = null)
 
 /** Semua pengaturan & data tersimpan. Kunci pengaturan: bubbleSize, alpha, autoHide, snap, haptic, accent,
  *  panelH, textSize, lang, voiceSend, speak, live, system, lastAgent, bubbleX, bubbleY. */
 object Prefs {
+    const val DEFAULT_MENU = "chat,screen,mic,sound,quick,hide,app"
+    const val DEFAULT_PROMPTS = "Jelaskan layar = Jelaskan apa yang ada di layar ini.\nTerjemahkan = Terjemahkan teks yang terlihat di layar ke bahasa Indonesia.\nRingkas = Ringkas isi layar ini.\nBalas pesan = Buatkan balasan yang sesuai untuk pesan di layar ini."
     private fun sp(c: Context) = c.getSharedPreferences("floatai", 0)
     fun int(c: Context, k: String, d: Int) = sp(c).getInt(k, d)
     fun bool(c: Context, k: String, d: Boolean) = sp(c).getBoolean(k, d)
@@ -48,16 +52,36 @@ object Prefs {
         return k.replace(Regex("\\s"), "").trim('\'', '"')
     }
 
-    // ---- soundboard ----
+    // ---- soundboard (suara bawaan ikut disimpan di daftar sehingga bisa dihapus/diubah) ----
     fun sounds(c: Context): MutableList<Sound> {
         val a = JSONArray(sp(c).getString("sounds", "[]")!!)
-        return MutableList(a.length()) { val o = a.getJSONObject(it); Sound(o.getString("n"), o.getString("u")) }
+        val l = MutableList(a.length()) { val o = a.getJSONObject(it); Sound(o.getString("n"), o.getString("u"), o.optInt("c", 0)) }
+        if (!sp(c).getBoolean("seeded", false)) {
+            val all = (Sounds.builtin + l).toMutableList()
+            saveSounds(c, all); sp(c).edit().putBoolean("seeded", true).apply()
+            return all
+        }
+        return l
     }
 
     fun saveSounds(c: Context, l: List<Sound>) {
-        val a = JSONArray(); l.forEach { a.put(JSONObject().put("n", it.name).put("u", it.uri)) }
+        val a = JSONArray(); l.forEach { a.put(JSONObject().put("n", it.name).put("u", it.uri).put("c", it.color)) }
         sp(c).edit().putString("sounds", a.toString()).apply()
     }
+
+    /** Mengembalikan suara bawaan yang pernah dihapus. Mengembalikan jumlah yang dipulihkan. */
+    fun restoreBuiltin(c: Context): Int {
+        val l = sounds(c); val have = l.map { it.uri }.toSet(); var n = 0
+        Sounds.builtin.forEachIndexed { i, b -> if (b.uri !in have) { l.add(minOf(i, l.size), b); n++ } }
+        saveSounds(c, l); return n
+    }
+
+    /** Prompt cepat. Format per baris: "Nama = isi" (dengan layar) atau "Nama => isi" (tanpa layar). */
+    fun quicks(c: Context): List<Quick> = str(c, "prompts", "").ifBlank { DEFAULT_PROMPTS }.lines().mapNotNull { ln ->
+        val ns = ln.indexOf("=>")
+        if (ns > 0) Quick(ln.substring(0, ns).trim(), ln.substring(ns + 2).trim(), false)
+        else { val eq = ln.indexOf('='); if (eq > 0) Quick(ln.substring(0, eq).trim(), ln.substring(eq + 1).trim(), true) else null }
+    }.filter { it.name.isNotEmpty() && it.text.isNotEmpty() }
 
     // ---- riwayat chat (hanya teks, 40 pesan terakhir per agent) ----
     fun history(c: Context, name: String): MutableList<Msg> {
