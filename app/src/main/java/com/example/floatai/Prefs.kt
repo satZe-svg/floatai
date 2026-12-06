@@ -27,12 +27,14 @@ object Prefs {
     }
 
     // ---- agent ----
-    fun agents(c: Context): MutableList<Agent> {
-        val a = JSONArray(c.getSharedPreferences("agents", 0).getString("list", "[]")!!)
-        return MutableList(a.length()) {
+    fun agents(c: Context): MutableList<Agent> = try {
+        val a = JSONArray(c.getSharedPreferences("agents", 0).getString("list", "[]") ?: "[]")
+        MutableList(a.length()) {
             val o = a.getJSONObject(it)
             Agent(o.getString("name"), o.getString("type"), o.getString("baseUrl"), o.getString("model"), o.getString("apiKey"))
         }
+    } catch (_: Exception) {
+        mutableListOf()
     }
 
     fun saveAgents(c: Context, l: List<Agent>) {
@@ -51,8 +53,12 @@ object Prefs {
 
     // ---- soundboard ----
     fun sounds(c: Context): MutableList<Sound> {
-        val a = JSONArray(sp(c).getString("sounds", "[]")!!)
-        val l = MutableList(a.length()) { val o = a.getJSONObject(it); Sound(o.getString("n"), o.getString("u"), o.optInt("c", 0)) }
+        val l = try {
+            val a = JSONArray(sp(c).getString("sounds", "[]") ?: "[]")
+            MutableList(a.length()) { val o = a.getJSONObject(it); Sound(o.getString("n"), o.getString("u"), o.optInt("c", 0)) }
+        } catch (_: Exception) {
+            mutableListOf()
+        }
         if (!sp(c).getBoolean("seeded", false)) {
             val all = (Sounds.builtin + l).toMutableList()
             saveSounds(c, all); sp(c).edit().putBoolean("seeded", true).apply()
@@ -79,9 +85,11 @@ object Prefs {
     }.filter { it.name.isNotEmpty() && it.text.isNotEmpty() }
 
     // ---- riwayat chat ----
-    fun history(c: Context, name: String): MutableList<Msg> {
-        val a = JSONArray(sp(c).getString("hist_$name", "[]")!!)
-        return MutableList(a.length()) { val o = a.getJSONObject(it); Msg(o.getString("r"), o.getString("t")) }
+    fun history(c: Context, name: String): MutableList<Msg> = try {
+        val a = JSONArray(sp(c).getString("hist_$name", "[]") ?: "[]")
+        MutableList(a.length()) { val o = a.getJSONObject(it); Msg(o.getString("r"), o.getString("t")) }
+    } catch (_: Exception) {
+        mutableListOf()
     }
 
     fun saveHistory(c: Context, name: String, l: List<Msg>) {
