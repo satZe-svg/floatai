@@ -4,7 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Agent(val name: String, val type: String, val baseUrl: String, val model: String, val apiKey: String)
 data class Sound(val name: String, val uri: String, val color: Int = 0)
 data class Quick(val name: String, val text: String, val screen: Boolean)
 data class Msg(val role: String, val text: String, val image: String? = null)
@@ -49,8 +48,9 @@ Kerjakan soal = Selesaikan soal pada gambar ini langkah demi langkah."
 
     fun cleanKey(s: String): String {
         var k = s.trim()
-        Regex("(?i)(?:api-key|authorization)\s*:\s*(?:bearer\s+)?([^\s'"\\]+)").find(k)?.let { k = it.groupValues[1] }
-        return k.replace(Regex("\s"), "").trim(''', '"')
+     Regex("""(?i)(?:api-key|authorization)\s*:\s*(?:bearer\s+)?([^\s'"\\]+)""")
+            .find(k)?.let { k = it.groupValues[1] }
+        return k.replace(Regex("\\s"), "").trim('\'', '"')
     }
 
     // ---- soundboard ----
