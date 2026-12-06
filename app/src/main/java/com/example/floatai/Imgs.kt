@@ -9,8 +9,9 @@ import java.io.File
 
 object Imgs {
     /** Membaca gambar pilihan pengguna, memperbaiki rotasi, memperkecil, lalu menyimpannya ke [out]. */
-    fun import(c: Context, uri: Uri, out: File, maxPx: Int, square: Boolean): Boolean {
+    fun import(c: Context, uri: Uri, out: File, maxPx: Int, square: Boolean, png: Boolean = square): Boolean {
         try {
+            out.parentFile?.mkdirs()
             val cr = c.contentResolver
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
@@ -30,7 +31,7 @@ object Imgs {
                 val sc = minOf(1f, maxPx.toFloat() / maxOf(bmp.width, bmp.height))
                 if (sc < 1f) bmp = Bitmap.createScaledBitmap(bmp, (bmp.width * sc).toInt(), (bmp.height * sc).toInt(), true)
             }
-            out.outputStream().use { bmp.compress(if (square) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 90, it) }
+            out.outputStream().use { bmp.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 90, it) }
             return true
         } catch (_: Exception) { return false }
     }

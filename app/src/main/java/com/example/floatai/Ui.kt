@@ -13,13 +13,6 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/*
- * ===== PANDUAN TEMA (untuk fitur baru) =====
- * Semua tampilan, baik di aplikasi (MainActivity) maupun di panel melayang (OverlayService),
- * HARUS dibuat lewat objek T (warna) dan Ui (komponen) di file ini supaya tampilannya selalu seragam:
- *   Ui.card, Ui.tv, Ui.primary, Ui.ghost, Ui.chip, Ui.input, Ui.switchRow, Ui.sliderRow, Ui.iconBtn, Ui.icon
- * Ikon baru: tambahkan satu cabang di kelas Ico. Warna aksen mengikuti pilihan pengguna (T.a1 / T.a2).
- */
 object T {
     private fun h(v: Long) = v.toInt()
     val bg = h(0xFF0E0F14); val surface = h(0xFF171923); val surface2 = h(0xFF21242F)
@@ -90,7 +83,6 @@ object Ui {
         }
     }
 
-    /** Ubah ikon/warna tombol ikon yang sudah dibuat. */
     fun style(btn: View, name: String? = null, tint: Int? = null, bg: Int? = null) {
         val ic = ((btn as ViewGroup).getChildAt(0) as ImageView).drawable as Ico
         if (name != null) ic.name = name
@@ -114,8 +106,8 @@ object Ui {
         t.background = if (sel) grad(c, 20) else rect(c, T.surface2, 20, T.stroke)
     }
 
-    fun chip(c: Context, label: String, sel: Boolean, size: Float = 13f, onClick: () -> Unit): TextView = tv(c, label, size).apply {
-        chipStyle(c, this, sel); setPadding(dp(c, 14), dp(c, 8), dp(c, 14), dp(c, 8))
+    fun chip(c: Context, label: String, sel: Boolean, size: Float = 13f, vp: Int = 8, onClick: () -> Unit): TextView = tv(c, label, size).apply {
+        chipStyle(c, this, sel); setPadding(dp(c, 14), dp(c, vp), dp(c, 14), dp(c, vp))
         setOnClickListener { onClick() }; press(this)
     }
 
@@ -171,7 +163,6 @@ object Ui {
         v.clipToOutline = true
     }
 
-    /** Latar panel melayang; transparansinya diatur pengguna (pref panelA). */
     fun glass(c: Context): GradientDrawable =
         rect(c, (T.glass and 0xFFFFFF) or ((Prefs.int(c, "panelA", 96).coerceIn(20, 100) * 255 / 100) shl 24), 26, T.stroke)
 
@@ -180,10 +171,10 @@ object Ui {
         v.clipToOutline = true
     }
 
-    fun choice(c: Context, labels: List<String>, current: Int, onPick: (Int) -> Unit): HorizontalScrollView {
+    fun choice(c: Context, labels: List<String>, current: Int, size: Float = 13f, vp: Int = 8, onPick: (Int) -> Unit): HorizontalScrollView {
         val row = LinearLayout(c); val views = ArrayList<TextView>()
         labels.forEachIndexed { i, t ->
-            val ch = chip(c, t, i == current, 13f) { views.forEachIndexed { j, v -> chipStyle(c, v, j == i) }; onPick(i) }
+            val ch = chip(c, t, i == current, size, vp) { views.forEachIndexed { j, v -> chipStyle(c, v, j == i) }; onPick(i) }
             views.add(ch); row.addView(ch, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = if (i == 0) 0 else dp(c, 6) })
         }
         return HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(row) }
@@ -195,7 +186,6 @@ object Ui {
     }
 }
 
-/** Ikon garis bergaya seragam (24x24). Tambah cabang `when` untuk ikon baru. */
 class Ico(n: String, col: Int) : Drawable() {
     var name = n
         set(v) { field = v; invalidateSelf() }
@@ -221,6 +211,12 @@ class Ico(n: String, col: Int) : Drawable() {
             "send" -> { l(12f, 19f, 12f, 5f); pl(6f, 11f, 12f, 5f, 18f, 11f) }
             "mic" -> { c.drawRoundRect(9f, 3f, 15f, 13f, 3f, 3f, p); c.drawArc(RectF(6f, 5f, 18f, 17f), 0f, 180f, false, p); l(12f, 17f, 12f, 21f); l(9f, 21f, 15f, 21f) }
             "camera" -> { c.drawRoundRect(3f, 7f, 21f, 19f, 3f, 3f, p); c.drawCircle(12f, 13f, 3.2f, p); l(9f, 5f, 15f, 5f) }
+            "crop" -> { pl(6f, 3f, 6f, 18f, 21f, 18f); pl(3f, 6f, 18f, 6f, 18f, 21f) }
+            "copy" -> { c.drawRoundRect(9f, 9f, 20f, 20f, 2f, 2f, p); pl(5f, 15f, 4f, 15f, 4f, 4f, 15f, 4f, 15f, 5f) }
+            "share" -> { c.drawCircle(18f, 5f, 2.5f, p); c.drawCircle(6f, 12f, 2.5f, p); c.drawCircle(18f, 19f, 2.5f, p); l(8.2f, 10.7f, 15.8f, 6.3f); l(8.2f, 13.3f, 15.8f, 17.7f) }
+            "code" -> { pl(8f, 8f, 4f, 12f, 8f, 16f); pl(16f, 8f, 20f, 12f, 16f, 16f); l(14f, 6f, 10f, 18f) }
+            "refresh" -> { c.drawArc(RectF(5f, 5f, 19f, 19f), -60f, 290f, false, p); pl(15f, 3f, 19f, 5f, 17f, 9f) }
+            "pin" -> { l(12f, 17f, 12f, 21f); pl(7f, 14f, 17f, 14f, 15f, 9f, 16f, 5f, 8f, 5f, 9f, 9f, 7f, 14f) }
             "trash" -> { l(5f, 7f, 19f, 7f); c.drawRoundRect(7f, 7f, 17f, 20f, 2f, 2f, p); l(10f, 11f, 10f, 16f); l(14f, 11f, 14f, 16f); l(10f, 4f, 14f, 4f) }
             "speaker" -> { spk(); c.drawArc(RectF(7f, 7f, 17f, 17f), -50f, 100f, false, p); c.drawArc(RectF(3f, 3f, 21f, 21f), -50f, 100f, false, p) }
             "speaker_off" -> { spk(); l(16f, 9f, 21f, 15f); l(21f, 9f, 16f, 15f) }
@@ -236,6 +232,8 @@ class Ico(n: String, col: Int) : Drawable() {
             "home" -> { pl(4f, 11f, 12f, 4f, 20f, 11f); pl(6f, 10f, 6f, 20f, 18f, 20f, 18f, 10f) }
             "bot" -> { c.drawRoundRect(5f, 8f, 19f, 19f, 4f, 4f, p); fill { c.drawCircle(9.5f, 13.5f, 1.3f, p); c.drawCircle(14.5f, 13.5f, 1.3f, p) }; l(12f, 8f, 12f, 4f); l(2.5f, 12f, 5f, 12f); l(19f, 12f, 21.5f, 12f) }
             "play" -> fill { c.drawPath(Path().apply { moveTo(8f, 5f); lineTo(19f, 12f); lineTo(8f, 19f); close() }, p) }
+            "back" -> { pl(15f, 5f, 8f, 12f, 15f, 19f); l(8f, 12f, 20f, 12f) }
+            "user" -> { c.drawCircle(12f, 8f, 4f, p); c.drawArc(RectF(5f, 14f, 19f, 28f), 180f, 180f, false, p) }
             "bolt" -> pl(13f, 2f, 5f, 13f, 11f, 13f, 10f, 22f, 19f, 10f, 13f, 10f, 13f, 2f)
             "star" -> pl(12f, 3f, 14.35f, 9.26f, 21.03f, 9.56f, 15.8f, 13.74f, 17.58f, 20.19f, 12f, 16.5f, 6.42f, 20.19f, 8.2f, 13.74f, 2.97f, 9.56f, 9.65f, 9.26f, 12f, 3f)
             "heart" -> c.drawPath(Path().apply { moveTo(12f, 20f); cubicTo(3f, 13.5f, 4f, 6f, 8.5f, 6f); cubicTo(10.5f, 6f, 11.5f, 7f, 12f, 8.5f); cubicTo(12.5f, 7f, 13.5f, 6f, 15.5f, 6f); cubicTo(20f, 6f, 21f, 13.5f, 12f, 20f); close() }, p)

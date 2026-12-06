@@ -37,13 +37,17 @@ class MainActivity : Activity() {
         Preset("Cerebras", "openai", "https://api.cerebras.ai/v1", "llama-3.3-70b"),
         Preset("Mistral", "openai", "https://api.mistral.ai/v1", "mistral-small-latest")
     )
-    private val navIcons = listOf("home", "bot", "music", "image", "gear")
-    private val navNames = listOf("Beranda", "Agent", "Suara", "Tampilan", "Pengaturan")
+    private val navIcons = listOf("home", "bot", "user", "music", "image", "gear")
+    private val navNames = listOf("Beranda", "Agent", "Karakter", "Suara", "Tampilan", "Atur")
     private lateinit var content: FrameLayout
     private lateinit var nav: LinearLayout
     private lateinit var wall: ImageView
     private lateinit var dim: View
     private var page = 0
+    private var editId = ""
+    private var advOpen = false
+    private var preview: Avatar? = null
+    private var pickState = "idle"; private var pickChar = ""
     private var scName = "FloatAI"
     private val h = Handler(Looper.getMainLooper())
     private fun d(v: Number) = Ui.dp(this, v)
@@ -70,6 +74,7 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); show(page) }
+    override fun onPause() { super.onPause(); preview?.release(); preview = null }
     override fun onRequestPermissionsResult(rq: Int, p: Array<out String>, r: IntArray) { super.onRequestPermissionsResult(rq, p, r); show(page) }
 
     private fun applyWallpaper() {
@@ -105,7 +110,8 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(d(18), d(22), d(18), d(24)) }
-        when (i) { 0 -> home(col); 1 -> agents(col); 2 -> soundPage(col); 3 -> look(col); else -> settings(col) }
+        preview?.release(); preview = null
+        when (i) { 0 -> home(col); 1 -> agents(col); 2 -> charPage(col); 3 -> soundPage(col); 4 -> look(col); else -> settings(col) }
         content.addView(ScrollView(this).apply { addView(col); isVerticalScrollBarEnabled = false; alpha = 0f; animate().alpha(1f).setDuration(180).start() })
     }
 
@@ -139,7 +145,7 @@ class MainActivity : Activity() {
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(Logo.view(this, 52), lp(d(52), d(52)))
         val tt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tt.addView(Ui.tv(this, "FloatAI", 28f, T.text, true)); tt.addView(Ui.tv(this, "Asisten AI di atas semua aplikasi", 14f, T.text2))
+        tt.addView(Ui.tv(this, "FloatAI v5", 28f, T.text, true)); tt.addView(Ui.tv(this, "Asisten AI & Waifu Companion di atas semua aplikasi", 13f, T.text2))
         head.addView(tt, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = d(14) })
         col.put(head, mb = d(18))
         val st = Ui.card(this); val n = Prefs.agents(this).size
@@ -159,13 +165,13 @@ class MainActivity : Activity() {
             if (!Settings.canDrawOverlays(this)) toast("Beri izin 'tampil di atas aplikasi lain' dulu")
             else { startForegroundService(svc); h.postDelayed({ if (page == 0) show(0) }, 500) }
         }, mb = d(14))
-        val tips = Ui.card(this); section(tips, "Cara pakai")
+        val tips = Ui.card(this); section(tips, "Fitur Baru di v5 & Cara Pakai")
         listOf(
-            "Ketuk tombol melayang untuk membuka menu. Bentuk menu (kipas, kotak, dll.) diatur di tab Tampilan.",
-            "Tahan dan geser untuk memindahkan. Lepaskan dekat tepi agar menempel.",
-            "Kamera: screenshot layar lalu tanyakan ke AI. 'Layar live' mengirim layar di setiap pesan.",
-            "Sembunyikan tombol dari menu, tampilkan lagi lewat notifikasi atau ubin Pengaturan Cepat 'FloatAI'.",
-            "Xiaomi/Oppo/Vivo: izinkan 'pop-up saat berjalan di latar belakang' dan matikan penghemat baterai untuk FloatAI."
+            "Potong Layar (Crop): Pilih ikon gunting/crop di menu melayang atau tekan lama tombol kamera di chat untuk menyorot area layar tertentu saja.",
+            "Mini-Waifu di Gelembung: Aktifkan 'Wajah karakter di gelembung melayang' di tab Karakter atau Pengaturan Cepat agar avatar waifu muncul langsung di tombol melayang.",
+            "Template Kepribadian Waifu: Buat karakter instan (Tsundere, Onee-san, Genki, Kuudere) lengkap dengan nada suara otomatis.",
+            "Salin & Bagikan Cepat: Setiap balasan AI memiliki tombol Salin Teks Bersih, Salin Kode Saja, dan Bagikan langsung.",
+            "Mode Walkie-Talkie & Pantau Clipboard: Tahan tombol mic untuk bicara lalu lepas untuk mengirim; deteksi otomatis saat Anda menyalin teks."
         ).forEach { tips.put(Ui.tv(this, "•  $it", 13f, T.text2), mb = d(5)) }
         col.put(tips)
     }
@@ -226,6 +232,123 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    // ================================================================ KARAKTER
+    private fun thumb(f: File): Bitmap? = try { BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = 4 }) } catch (_: Throwable) { null }
+
+    private fun imageSection(card: LinearLayout, ch: Chara, st: String, label: String) {
+        val files = ch.images[st].orEmpty()
+        card.put(Ui.tv(this, "$label (${files.size}/${Chars.MAX})", 15f, T.text, true), mt = d(12), mb = d(6))
+        val row = LinearLayout(this)
+        files.forEach { fn ->
+            val cell = FrameLayout(this).apply { background = Ui.rect(this@MainActivity, T.surface2, 12) }
+            val iv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(d(4), d(4), d(4), d(4))
+                thumb(File(Chars.dir(this@MainActivity, ch.id), fn))?.let { setImageBitmap(it) }
+            }
+            cell.addView(iv, FrameLayout.LayoutParams(-1, -1))
+            cell.addView(Ui.iconBtn(this, "close", 28, Color.WHITE, T.danger) { Chars.removeImage(this, ch.id, st, fn); show(2) },
+                FrameLayout.LayoutParams(d(28), d(28), Gravity.TOP or Gravity.END).apply { setMargins(0, d(2), d(2), 0) })
+            row.addView(cell, lp(d(76), d(76), d(8)))
+        }
+        if (files.isNotEmpty()) card.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }, mb = d(8))
+        card.put(Ui.ghost(this, "Tambah gambar (bisa banyak sekaligus)") {
+            if (files.size >= Chars.MAX) toast("Maksimal ${Chars.MAX} gambar per status")
+            else {
+                pickState = st; pickChar = ch.id
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 41)
+            }
+        })
+    }
+
+    private fun charPage(col: LinearLayout) {
+        title(col, "Karakter", "Avatar waifu / anime yang menemani chat AI")
+        val chars = Chars.all(this)
+        val gc = Ui.card(this); section(gc, "Avatar di chat & gelembung")
+        sw(gc, "Tampilkan karakter di chat", "Matikan untuk chat biasa tanpa avatar", "avatarOn", true, true)
+        sw(gc, "Wajah karakter di gelembung melayang", "Ganti ikon bulat melayang menjadi foto karakter aktif", "waifuBubble", false, true)
+        label(gc, "Karakter aktif")
+        val activeId = Prefs.str(this, "charId").ifEmpty { chars.firstOrNull()?.id ?: "" }
+        if (chars.isEmpty()) note(gc, "Belum ada karakter. Pilih template cepat atau buat karakter baru di bawah.")
+        else gc.put(Ui.choice(this, chars.map { it.name }, chars.indexOfFirst { it.id == activeId }.coerceAtLeast(0)) {
+            Prefs.put(this, "charId", chars[it].id); editId = chars[it].id; applyService(); show(2)
+        })
+        label(gc, "Buat instan dari template kepribadian")
+        val presetRow = LinearLayout(this)
+        Chars.PRESETS.forEachIndexed { idx, pr ->
+            val chip = Ui.chip(this, "+ ${pr.title}", false, 12f) {
+                val c = Chars.create(this, pr.name, pr)
+                editId = c.id; Prefs.put(this, "charId", c.id); applyService()
+                toast("Karakter ${pr.name} (${pr.title}) dibuat!")
+                show(2)
+            }
+            presetRow.addView(chip, lp(-2, -2, if (idx == 0) 0 else d(6)))
+        }
+        gc.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(presetRow) }, mt = d(4), mb = d(8))
+        gc.put(Ui.primary(this, "Tambah karakter kosong") {
+            val c = Chars.create(this, "Karakter ${chars.size + 1}"); editId = c.id; Prefs.put(this, "charId", c.id); applyService(); show(2)
+        }, mt = d(4))
+        col.put(gc, mb = d(14))
+
+        val ed = chars.firstOrNull { it.id == editId.ifEmpty { activeId } } ?: chars.firstOrNull()
+        if (ed != null) {
+            val ec = Ui.card(this); section(ec, "Edit karakter")
+            val nameEt = Ui.input(this, "Nama karakter"); nameEt.setText(ed.name)
+            val personaEt = Ui.input(this, "Kepribadian / peran (dikirim ke AI)", multi = true); personaEt.setText(ed.persona)
+            val greetEt = Ui.input(this, "Sapaan awal (tampil saat chat dibuka)"); greetEt.setText(ed.greeting)
+            var pitch = ed.pitch; var rate = ed.rate
+            ec.put(nameEt, mb = d(8)); ec.put(personaEt, mb = d(8)); ec.put(greetEt, mb = d(4))
+            ec.put(Ui.sliderRow(this, "Nada suara (saat dibacakan)", 50, 200, pitch, "%", { pitch = it }, {}))
+            ec.put(Ui.sliderRow(this, "Kecepatan bicara", 50, 200, rate, "%", { rate = it }, {}))
+            ec.put(Ui.primary(this, "Simpan karakter") {
+                Chars.update(this, ed.copy(name = nameEt.text.toString().trim().ifEmpty { ed.name }, persona = personaEt.text.toString().trim(),
+                    greeting = greetEt.text.toString().trim(), pitch = pitch, rate = rate))
+                applyService(); toast("Karakter disimpan"); show(2)
+            }, mt = d(8))
+            ec.put(Ui.ghost(this, "Hapus karakter ini", T.danger) { Chars.delete(this, ed.id); editId = ""; applyService(); show(2) }, mt = d(8))
+            col.put(ec, mb = d(14))
+
+            val ic = Ui.card(this); section(ic, "Gambar karakter")
+            note(ic, "Unggah banyak gambar per status. Standby tampil saat AI diam (diacak bila lebih dari satu). Berbicara digilir cepat saat AI menjawab. PNG transparan paling bagus.")
+            val shown = if (advOpen) Chars.STATES.indices.toList() else listOf(0, 1)
+            shown.forEach { i -> imageSection(ic, ed, Chars.STATES[i], Chars.LABELS[i]) }
+            if (advOpen) note(ic, "Gambar emosi (senang, sedih, marah, terkejut) dipakai menggantikan gambar Berbicara + animasi mikro otomatis.")
+            ic.put(Ui.ghost(this, if (advOpen) "Sembunyikan status lainnya" else "Status lainnya (berpikir, mendengarkan, emosi)") { advOpen = !advOpen; show(2) }, mt = d(12))
+            col.put(ic, mb = d(14))
+
+            val pc = Ui.card(this); section(pc, "Pratinjau animasi")
+            val stage = FrameLayout(this).apply { background = Ui.rect(this@MainActivity, T.surface2, 16) }
+            val av = Avatar(this); preview = av
+            stage.addView(av.view, FrameLayout.LayoutParams(-1, -1))
+            pc.put(stage, h = d(200), mb = d(8))
+            av.load(ed) {}
+            val row = LinearLayout(this); val views = ArrayList<TextView>()
+            Chars.STATES.forEachIndexed { i, st ->
+                val c = Ui.chip(this, Chars.LABELS[i], i == 0, 12f) {
+                    views.forEachIndexed { j, v -> Ui.chipStyle(this, v, j == i) }
+                    if (i < 4) av.setState(st) else av.setState("talk", st)
+                }
+                views.add(c); row.addView(c, lp(-2, -2, if (i == 0) 0 else d(6)))
+            }
+            pc.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
+            col.put(pc, mb = d(14))
+        }
+
+        val vc = Ui.card(this); section(vc, "Tampilan & animasi avatar")
+        vc.put(Ui.choice(this, listOf("Di atas chat", "Latar belakang chat"), Prefs.int(this, "avMode", 0)) { Prefs.put(this, "avMode", it) })
+        slider(vc, "Tinggi avatar (mode di atas)", "avH", 90, 280, 130, " dp", false)
+        slider(vc, "Kejelasan avatar (mode latar belakang)", "avAlpha", 30, 100, 70, "%", false)
+        slider(vc, "Pergantian gambar saat bicara", "avFrameMs", 100, 500, 200, " ms", false)
+        slider(vc, "Ganti gambar standby tiap", "avIdleSec", 2, 15, 5, " dtk", false)
+        sw(vc, "Animasi bernapas", "Avatar bergerak halus saat diam", "avBreathe", true)
+        sw(vc, "Animasi memantul saat bicara", null, "avBounce", true)
+        sw(vc, "Efek mengetik", "Balasan muncul bertahap sambil avatar berbicara", "typewriter", true)
+        slider(vc, "Kecepatan mengetik", "typeSpeed", 1, 8, 3, "", false)
+        sw(vc, "Mode percakapan suara", "Setelah Anda bicara dan AI selesai menjawab, mikrofon menyala lagi otomatis", "voiceConv", false)
+        note(vc, "Di chat: ketuk avatar untuk menyapa, tahan avatar untuk ganti karakter.")
+        col.put(vc)
+    }
+
     // ================================================================ SUARA
     private fun soundPage(col: LinearLayout) {
         title(col, "Soundboard", "Kelola suara dan tata letak tombolnya")
@@ -238,7 +361,7 @@ class MainActivity : Activity() {
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 21)
         }, mt = d(10))
         m.put(Ui.ghost(this, "Pulihkan suara bawaan") {
-            val n = Prefs.restoreBuiltin(this); toast(if (n > 0) "$n suara dipulihkan" else "Semua suara bawaan sudah ada"); show(2)
+            val n = Prefs.restoreBuiltin(this); toast(if (n > 0) "$n suara dipulihkan" else "Semua suara bawaan sudah ada"); show(3)
         }, mt = d(8))
         col.put(m, mb = d(14))
 
@@ -270,13 +393,13 @@ class MainActivity : Activity() {
         if (i < n - 1) row.addView(Ui.iconBtn(this, "down", 30) { moveSound(i, i + 1) }, lp(d(30), d(30), d(4)))
         else row.addView(View(this), lp(d(30), d(30), d(4)))
         row.addView(Ui.iconBtn(this, "edit", 30) { editSound(s) }, lp(d(30), d(30), d(4)))
-        row.addView(Ui.iconBtn(this, "trash", 30, T.danger) { Prefs.saveSounds(this, Prefs.sounds(this).filter { it.uri != s.uri }); show(2) }, lp(d(30), d(30), d(4)))
+        row.addView(Ui.iconBtn(this, "trash", 30, T.danger) { Prefs.saveSounds(this, Prefs.sounds(this).filter { it.uri != s.uri }); show(3) }, lp(d(30), d(30), d(4)))
         return row
     }
 
     private fun moveSound(a: Int, b: Int) {
         val l = Prefs.sounds(this); if (a !in l.indices || b !in l.indices) return
-        val x = l.removeAt(a); l.add(b, x); Prefs.saveSounds(this, l); show(2)
+        val x = l.removeAt(a); l.add(b, x); Prefs.saveSounds(this, l); show(3)
     }
 
     private fun editSound(s: Sound) {
@@ -297,7 +420,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Ubah suara").setView(box)
             .setPositiveButton("Simpan") { _, _ ->
                 val nm = et.text.toString().trim().ifEmpty { s.name }.take(24)
-                Prefs.saveSounds(this, Prefs.sounds(this).map { if (it.uri == s.uri) it.copy(name = nm, color = colorIdx) else it }); show(2)
+                Prefs.saveSounds(this, Prefs.sounds(this).map { if (it.uri == s.uri) it.copy(name = nm, color = colorIdx) else it }); show(3)
             }.setNegativeButton("Batal", null).show()
     }
 
@@ -305,27 +428,26 @@ class MainActivity : Activity() {
     private fun look(col: LinearLayout) {
         title(col, "Tampilan", "Personalisasi logo, menu, wallpaper, dan ikon")
 
-        // --- logo tombol melayang
         val lc = Ui.card(this); section(lc, "Logo tombol melayang")
         val stage = FrameLayout(this).apply { background = Ui.rect(this@MainActivity, T.surface2, 16) }
         stage.addView(Logo.view(this, 64), FrameLayout.LayoutParams(d(64), d(64), Gravity.CENTER))
         lc.put(stage, h = d(100), mb = d(8))
         val kinds = listOf("icon", "text", "image"); val kind = Prefs.str(this, "logoKind", "icon")
         lc.put(Ui.choice(this, listOf("Simbol", "Teks / emoji", "Gambar"), kinds.indexOf(kind).coerceAtLeast(0)) {
-            Prefs.put(this, "logoKind", kinds[it]); applyService(); show(3)
+            Prefs.put(this, "logoKind", kinds[it]); applyService(); show(4)
         })
         when (kind) {
             "icon" -> {
                 label(lc, "Pilih simbol")
                 lc.put(Ui.choice(this, Logo.symbolNames, Logo.symbols.indexOf(Prefs.str(this, "logoIcon", "chat")).coerceAtLeast(0)) {
-                    Prefs.put(this, "logoIcon", Logo.symbols[it]); applyService(); show(3)
+                    Prefs.put(this, "logoIcon", Logo.symbols[it]); applyService(); show(4)
                 })
             }
             "text" -> {
                 label(lc, "Teks atau emoji (maks. 3 karakter)")
                 val et = Ui.input(this, "mis. AI atau 🤖"); et.setText(Prefs.str(this, "logoText", "AI"))
                 lc.put(et, mb = d(8))
-                lc.put(Ui.ghost(this, "Terapkan") { Prefs.put(this, "logoText", et.text.toString().trim().take(3)); applyService(); show(3) })
+                lc.put(Ui.ghost(this, "Terapkan") { Prefs.put(this, "logoText", et.text.toString().trim().take(3)); applyService(); show(4) })
             }
             else -> {
                 label(lc, "Gambar dari galeri (dipotong persegi)")
@@ -334,17 +456,23 @@ class MainActivity : Activity() {
         }
         col.put(lc, mb = d(14))
 
-        // --- tata letak menu
         val mc = Ui.card(this); section(mc, "Menu saat tombol diketuk")
         mc.put(Ui.choice(this, listOf("Vertikal", "Horizontal", "Kipas", "Lingkaran", "Kotak", "Diagonal"), Prefs.int(this, "menuLayout", 0)) {
             Prefs.put(this, "menuLayout", it); applyService()
         })
         note(mc, "Arah menu otomatis menyesuaikan posisi tombol agar tidak keluar layar.")
         slider(mc, "Ukuran tombol menu", "miniSize", 32, 60, 44, " dp")
-        slider(mc, "Jarak antar tombol", "menuGap", 4, 20, 8, " dp")
+        slider(mc, "Jarak antar tombol", "menuGap", 0, 20, 8, " dp")
+        slider(mc, "Jarak menu dari tombol utama (garis/kotak/diagonal)", "menuDist", 0, 80, 0, " dp")
+        slider(mc, "Radius kipas/lingkaran (0 = otomatis)", "menuRadius", 0, 200, 0, " dp")
+        slider(mc, "Sudut kipas", "fanSpan", 60, 300, 150, "°")
+        mc.put(Ui.ghost(this, "Tampilkan menu sekarang (pratinjau)") {
+            if (OverlayService.running) startService(Intent(this, OverlayService::class.java).setAction(OverlayService.A_PREVIEW))
+            else toast("Mulai tombol melayang dulu di tab Beranda")
+        }, mt = d(8))
         label(mc, "Tombol yang ditampilkan")
-        val keys = listOf("chat", "screen", "mic", "sound", "quick", "hide", "app")
-        val names = listOf("Chat", "Tanya layar", "Bicara (mikrofon)", "Soundboard", "Pengaturan cepat", "Sembunyikan tombol", "Buka aplikasi")
+        val keys = listOf("chat", "screen", "crop", "mic", "sound", "quick", "hide", "app")
+        val names = listOf("Chat", "Tanya layar penuh", "Potong layar (Crop)", "Bicara (mikrofon)", "Soundboard", "Pengaturan cepat", "Sembunyikan tombol", "Buka aplikasi")
         val cur = Prefs.str(this, "menuItems", Prefs.DEFAULT_MENU).split(",").toSet()
         keys.forEachIndexed { i, k ->
             mc.put(Ui.switchRow(this, names[i], null, k in cur) { on ->
@@ -354,34 +482,31 @@ class MainActivity : Activity() {
             })
         }
         label(mc, "Aksi saat tombol ditahan")
-        mc.put(Ui.choice(this, listOf("Tidak ada", "Chat", "Bicara", "Soundboard", "Tanya layar", "Pengaturan cepat"), Prefs.int(this, "longPress", 0)) {
+        mc.put(Ui.choice(this, listOf("Tidak ada", "Chat", "Bicara", "Soundboard", "Tanya layar penuh", "Pengaturan cepat", "Potong layar (Crop)"), Prefs.int(this, "longPress", 0)) {
             Prefs.put(this, "longPress", it); applyService()
         })
         col.put(mc, mb = d(14))
 
-        // --- panel melayang & aksen
         val pc = Ui.card(this); section(pc, "Panel melayang")
         slider(pc, "Transparansi latar panel (AI / soundboard / pengaturan)", "panelA", 20, 100, 96, "%")
         sw(pc, "Blur latar panel", "Android 12+, tergantung dukungan perangkat", "blur", false, true)
         label(pc, "Warna aksen")
-        pc.put(Ui.choice(this, T.accentNames, Prefs.int(this, "accent", 0)) { Prefs.put(this, "accent", it); applyWallpaper(); applyService(); show(3) })
+        pc.put(Ui.choice(this, T.accentNames, Prefs.int(this, "accent", 0)) { Prefs.put(this, "accent", it); applyWallpaper(); applyService(); show(4) })
         col.put(pc, mb = d(14))
 
-        // --- wallpaper aplikasi
         val wc = Ui.card(this); section(wc, "Wallpaper aplikasi")
         val wk = listOf("plain", "grad", "image"); val cw = Prefs.str(this, "wallKind", "plain")
         wc.put(Ui.choice(this, listOf("Polos", "Gradien", "Gambar"), wk.indexOf(cw).coerceAtLeast(0)) {
-            Prefs.put(this, "wallKind", wk[it]); applyWallpaper(); show(3)
+            Prefs.put(this, "wallKind", wk[it]); applyWallpaper(); show(4)
         })
         if (cw == "image") {
             wc.put(Ui.ghost(this, if (File(filesDir, "wall.jpg").exists()) "Ganti gambar" else "Pilih gambar") { pickImage(32) }, mt = d(8))
             wc.put(Ui.sliderRow(this, "Gelapkan gambar", 0, 80, Prefs.int(this, "wallDim", 35), "%", { Prefs.put(this, "wallDim", it); dim.alpha = it / 100f }, {}))
             if (Build.VERSION.SDK_INT >= 31) wc.put(Ui.sliderRow(this, "Blur gambar", 0, 25, Prefs.int(this, "wallBlur", 0), "", { Prefs.put(this, "wallBlur", it) }, { applyWallpaper() }))
         }
-        wc.put(Ui.sliderRow(this, "Transparansi kartu", 30, 100, Prefs.int(this, "cardA", 100), "%", { Prefs.put(this, "cardA", it) }, { show(3) }))
+        wc.put(Ui.sliderRow(this, "Transparansi kartu", 30, 100, Prefs.int(this, "cardA", 100), "%", { Prefs.put(this, "cardA", it) }, { show(4) }))
         col.put(wc, mb = d(14))
 
-        // --- ikon aplikasi
         val ic = Ui.card(this); section(ic, "Ikon aplikasi")
         val tiles = LinearLayout(this); val syms = listOf("chat", "bot", "bolt", "star", "heart"); val curIcon = Prefs.int(this, "appIcon", 1)
         for (i in 0..4) {
@@ -401,7 +526,6 @@ class MainActivity : Activity() {
         ic.put(Ui.ghost(this, "Pilih gambar & buat pintasan") { scName = nameEt.text.toString().trim().ifEmpty { "FloatAI" }; pickImage(33) })
         col.put(ic, mb = d(14))
 
-        // --- notifikasi
         val nc = Ui.card(this); section(nc, "Notifikasi")
         sw(nc, "Notifikasi berwarna", "Memakai warna aksen sebagai latar notifikasi", "notifColor", true, true)
         note(nc, "Notifikasi menampilkan logo, agent aktif, status layar live, serta tombol Chat / Sembunyikan / Berhenti.")
@@ -412,7 +536,7 @@ class MainActivity : Activity() {
         val pm = packageManager
         pm.setComponentEnabledSetting(ComponentName(this, "com.example.floatai.Icon$i"), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
         for (k in 1..5) if (k != i) pm.setComponentEnabledSetting(ComponentName(this, "com.example.floatai.Icon$k"), PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
-        Prefs.put(this, "appIcon", i); toast("Ikon diganti"); show(3)
+        Prefs.put(this, "appIcon", i); toast("Ikon diganti"); show(4)
     }
 
     private fun pinShortcut(bmp: Bitmap) {
@@ -440,8 +564,21 @@ class MainActivity : Activity() {
         if (rc != RESULT_OK || data == null) return
         when (rq) {
             21 -> addSounds(data)
-            31 -> data.data?.let { importAsync(it, Logo.file(this), 256, true) { Prefs.put(this, "logoKind", "image"); applyService(); show(3) } }
-            32 -> data.data?.let { importAsync(it, File(filesDir, "wall.jpg"), 1600, false) { Prefs.put(this, "wallKind", "image"); applyWallpaper(); show(3) } }
+            41 -> {
+                val uris = uriList(data); val st = pickState; val id = pickChar
+                Thread {
+                    var n = 0
+                    for (u in uris) {
+                        val have = Chars.all(this).firstOrNull { it.id == id }?.images?.get(st).orEmpty().size
+                        if (have >= Chars.MAX) break
+                        val name = "${st}_${System.currentTimeMillis()}_$n.png"
+                        if (Imgs.import(this, u, File(Chars.dir(this, id), name), 768, false, true)) { Chars.addImage(this, id, st, name); n++ }
+                    }
+                    runOnUiThread { toast("$n gambar ditambahkan"); applyService(); show(2) }
+                }.start()
+            }
+            31 -> data.data?.let { importAsync(it, Logo.file(this), 256, true) { Prefs.put(this, "logoKind", "image"); applyService(); show(4) } }
+            32 -> data.data?.let { importAsync(it, File(filesDir, "wall.jpg"), 1600, false) { Prefs.put(this, "wallKind", "image"); applyWallpaper(); show(4) } }
             33 -> data.data?.let {
                 val f = File(cacheDir, "shortcut.png")
                 importAsync(it, f, 192, true) { BitmapFactory.decodeFile(f.path)?.let { b -> pinShortcut(b) } }
@@ -449,10 +586,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addSounds(data: Intent) {
+    private fun uriList(data: Intent): List<Uri> {
         val uris = ArrayList<Uri>()
         data.clipData?.let { cd -> for (i in 0 until cd.itemCount) uris.add(cd.getItemAt(i).uri) }
-        data.data?.let { uris.add(it) }
+        data.data?.let { if (it !in uris) uris.add(it) }
+        return uris
+    }
+
+    private fun addSounds(data: Intent) {
+        val uris = uriList(data)
         val l = Prefs.sounds(this)
         uris.forEach { u ->
             try { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
@@ -463,7 +605,7 @@ class MainActivity : Activity() {
             }
             if (l.none { it.uri == u.toString() }) l.add(Sound(nm.take(24), u.toString()))
         }
-        Prefs.saveSounds(this, l); show(2)
+        Prefs.saveSounds(this, l); show(3)
     }
 
     // ================================================================ PENGATURAN
@@ -488,10 +630,12 @@ class MainActivity : Activity() {
         })
         sw(bc, "Menempel ke tepi layar", "Tombol otomatis merapat ke kiri/kanan", "snap", true)
         sw(bc, "Getaran halus", "Umpan balik saat tombol diketuk", "haptic", true)
+        sw(bc, "Pantau clipboard", "Tawarkan bantuan dengan animasi saat Anda menyalin teks", "clipWatch", false)
         col.put(bc, mb = d(14))
 
         val pc = Ui.card(this); section(pc, "Panel chat")
-        slider(pc, "Tinggi panel", "panelH", 40, 90, 62, "%")
+        slider(pc, "Tinggi panel", "panelH", 40, 90, 70, "%")
+        slider(pc, "Ukuran tombol kontrol di chat", "ctrlSize", 36, 64, 46, " dp")
         slider(pc, "Ukuran teks", "textSize", 12, 20, 14, " sp", false)
         col.put(pc, mb = d(14))
 
@@ -500,6 +644,7 @@ class MainActivity : Activity() {
         val codes = listOf("id-ID", "en-US", "ms-MY", "zh-CN")
         vc.put(Ui.choice(this, listOf("Indonesia", "English", "Melayu", "中文"), codes.indexOf(Prefs.str(this, "lang", "id-ID")).coerceAtLeast(0)) { Prefs.put(this, "lang", codes[it]) })
         sw(vc, "Kirim otomatis setelah bicara", "Hasil suara langsung dikirim ke AI", "voiceSend", true)
+        sw(vc, "Mode Walkie-Talkie", "Tahan tombol mic untuk bicara, lepas untuk langsung kirim", "walkie", false)
         sw(vc, "Bacakan balasan", "AI membalas dengan suara", "speak", false)
         col.put(vc, mb = d(14))
 

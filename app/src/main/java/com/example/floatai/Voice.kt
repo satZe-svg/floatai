@@ -7,6 +7,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 /** Mikrofon (speech-to-text) dan pembacaan balasan (text-to-speech). Panggil dari main thread. */
@@ -21,8 +22,13 @@ class Voice(
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var pending: String? = null
+    private var pLang = "id-ID"; private var pPitch = 1f; private var pRate = 1f
+    private var seq = 0
+    private var activeId = ""
     var listening = false
         private set
+    /** Dipanggil (dari thread lain!) saat ucapan terakhir selesai atau gagal. */
+    var onSpeakEnd: (() -> Unit)? = null
 
     fun start(lang: String) {
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { onFail("Pengenalan suara tidak tersedia di perangkat ini"); return }
@@ -66,29 +72,41 @@ class Voice(
 
     fun cancel() { if (listening) { sr?.cancel(); listening = false; onState(false) } }
 
-    fun speak(text: String, lang: String) {
+    /** Mengembalikan true bila ada yang akan diucapkan (onSpeakEnd pasti dipanggil kemudian). */
+    fun speak(text: String, lang: String, pitch: Float = 1f, rate: Float = 1f): Boolean {
         val clean = text.replace(Regex("```[\\s\\S]*?```"), " blok kode. ").replace(Regex("[*#`_>]"), "").trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return false
+        pending = clean; pLang = lang; pPitch = pitch; pRate = rate
         if (tts == null) {
-            pending = clean
             tts = TextToSpeech(ctx) { st ->
                 if (st == TextToSpeech.SUCCESS) {
                     ttsReady = true
-                    tts?.language = Locale.forLanguageTag(lang)
-                    pending?.let { tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, "r") }
-                    pending = null
-                }
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) { if (id == activeId) onSpeakEnd?.invoke() }
+                        @Suppress("OVERRIDE_DEPRECATION")
+                        override fun onError(id: String?) { if (id == activeId) onSpeakEnd?.invoke() }
+                        override fun onStop(id: String?, interrupted: Boolean) { if (id == activeId) onSpeakEnd?.invoke() }
+                    })
+                    flush()
+                } else { pending = null; onSpeakEnd?.invoke() }
             }
-        } else if (ttsReady) {
-            tts?.language = Locale.forLanguageTag(lang)
-            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "r")
-        }
+        } else if (ttsReady) flush()
+        return true
     }
 
-    fun stopSpeaking() { try { tts?.stop() } catch (_: Exception) {} }
+    private fun flush() {
+        val t = pending ?: return; pending = null
+        val e = tts ?: return
+        e.language = Locale.forLanguageTag(pLang); e.setPitch(pPitch); e.setSpeechRate(pRate)
+        activeId = "u${++seq}"
+        if (e.speak(t, TextToSpeech.QUEUE_FLUSH, null, activeId) != TextToSpeech.SUCCESS) onSpeakEnd?.invoke()
+    }
+
+    fun stopSpeaking() { activeId = ""; pending = null; try { tts?.stop() } catch (_: Exception) {} }
 
     fun shutdown() {
         sr?.destroy(); sr = null
-        tts?.stop(); tts?.shutdown(); tts = null; ttsReady = false
+        activeId = ""; tts?.stop(); tts?.shutdown(); tts = null; ttsReady = false
     }
 }

@@ -29,7 +29,7 @@ class OverlayService : Service() {
     companion object {
         @Volatile var running = false
         const val A_TOGGLE = "floatai.TOGGLE"; const val A_STOP = "floatai.STOP"; const val A_PROJ = "floatai.PROJ"
-        const val A_MIC = "floatai.MIC"; const val A_REFRESH = "floatai.REFRESH"; const val A_CHAT = "floatai.CHAT"
+        const val A_MIC = "floatai.MIC"; const val A_REFRESH = "floatai.REFRESH"; const val A_CHAT = "floatai.CHAT"; const val A_PREVIEW = "floatai.PREVIEW"
     }
 
     private class Shot(val b64: String, val thumb: Bitmap)
@@ -47,9 +47,11 @@ class OverlayService : Service() {
     private lateinit var voice: Voice
     private var alive = true
 
-    // dock: tombol melayang + menu
+    // dock: tombol melayang + menu + mini-waifu companion
     private lateinit var dock: FrameLayout
     private lateinit var main: View
+    private var waifuBubble: FrameLayout? = null
+    private var waifuAv: Avatar? = null
     private val menuBtns = ArrayList<View>()
     private lateinit var dockLp: WindowManager.LayoutParams
     private var dockReady = false
@@ -59,10 +61,11 @@ class OverlayService : Service() {
     private val idle = Runnable { peek() }
     private val autoCollapse = Runnable { collapse() }
 
-    // panel
+    // panel & crop overlay
     private var panel: Panel? = null
     private var soundPanel: Panel? = null
     private var quickPanel: Panel? = null
+    private var cropView: CropOverlay? = null
     private lateinit var list: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var chips: LinearLayout
@@ -80,6 +83,37 @@ class OverlayService : Service() {
     private var shot: Shot? = null
     private var pendingGrant: (() -> Unit)? = null
     private var micAnim: ObjectAnimator? = null
+    private var avatar: Avatar? = null
+    private var avLabel: TextView? = null
+    private var subTv: TextView? = null
+    private var talkTyping = false; private var talkTts = false; private var timedTalk = false
+    private var talkEmotion: String? = null
+    private var timedRun: Runnable? = null
+    private var typer: Runnable? = null; private var typerTv: TextView? = null; private var typerFull = ""
+    private var lastWasVoice = false
+    private var convRun: Runnable? = null
+    private var walkieHeld = false
+    private val emotionRx = Regex("^\s*\[(happy|sad|angry|surprised|neutral)\]\s*", RegexOption.IGNORE_CASE)
+
+    // clipboard watcher
+    private var cbm: ClipboardManager? = null
+    private var lastClipText = ""
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (!alive || !Prefs.bool(this, "clipWatch", false) || dockHidden || panel != null) return@OnPrimaryClipChangedListener
+        val txt = try {
+            cbm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+        } catch (_: Exception) { null }
+        if (!txt.isNullOrBlank() && txt != lastClipText && txt.length in 2..3000) {
+            lastClipText = txt
+            if (dockReady) {
+                unpeek()
+                main.animate().scaleX(1.18f).scaleY(1.18f).setDuration(160).withEndAction {
+                    main.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+                }.start()
+                toast("Teks disalin • Buka chat untuk 'Tempel'")
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ util
     private fun dp(v: Number) = Ui.dp(this, v)
@@ -88,7 +122,11 @@ class OverlayService : Service() {
     private fun lpL(w: Int, h: Int, ml: Int = 0) = LinearLayout.LayoutParams(w, h).apply { leftMargin = ml }
     private fun bubblePx() = dp(Prefs.int(this, "bubbleSize", 56))
     private fun lang() = Prefs.str(this, "lang", "id-ID")
-    private fun hist(a: Agent) = histories.getOrPut(a.name) { Prefs.history(this, a.name) }
+    private fun hkey(a: Agent): String { val ch = Chars.active(this); return if (ch == null) a.name else "${a.name}|${ch.id}" }
+    private fun hist(a: Agent): MutableList<Msg> { val k = hkey(a); return histories.getOrPut(k) { Prefs.history(this, k) } }
+    private fun ctrl() = dp(Prefs.int(this, "ctrlSize", 46))
+    private fun chipSp() = 11f + Prefs.int(this, "ctrlSize", 46) / 16f
+    private fun chipVp() = Prefs.int(this, "ctrlSize", 46) / 5
     private fun nm() = getSystemService(NotificationManager::class.java)
     private fun refreshNotif() { try { nm().notify(1, notif()) } catch (_: Exception) {} }
     private fun upd() { try { if (dock.isAttachedToWindow) wm.updateViewLayout(dock, dockLp) } catch (_: Exception) {} }
@@ -114,9 +152,9 @@ class OverlayService : Service() {
             }
         }
     }
-    private fun chatH() = (screen().y * Prefs.int(this, "panelH", 62) / 100f).toInt()
+    private fun chatH() = (screen().y * Prefs.int(this, "panelH", 70) / 100f).toInt()
     private fun soundH() = (screen().y * Prefs.int(this, "sbH", 45) / 100f).toInt()
-    private fun quickH() = (screen().y * 0.55f).toInt()
+    private fun quickH() = (screen().y * 0.58f).toInt()
     private fun applyGlass() { listOfNotNull(panel, soundPanel, quickPanel).forEach { it.background = Ui.glass(this) } }
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -126,14 +164,17 @@ class OverlayService : Service() {
         super.onCreate()
         running = true
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        cbm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        try { cbm?.addPrimaryClipChangedListener(clipListener) } catch (_: Exception) {}
         nm().createNotificationChannel(NotificationChannel("float", "FloatAI", NotificationManager.IMPORTANCE_LOW))
         goForeground(false)
         grabber = ScreenGrabber(this).also { it.onStopped = { ui.post { onGrabStopped() } } }
         voice = Voice(this,
             onPartial = { t -> if (panel != null) { input.setText(t); input.setSelection(t.length) } },
-            onFinal = { t -> if (panel != null) { input.setText(t); input.setSelection(t.length); if (Prefs.bool(this, "voiceSend", true)) onSend() } },
-            onState = { on -> setMicState(on) },
+            onFinal = { t -> if (panel != null) { input.setText(t); input.setSelection(t.length); if (Prefs.bool(this, "voiceSend", true)) onSend(true) } },
+            onState = { on -> setMicState(on); avatarSync() },
             onFail = { m -> toast(m) })
+        voice.onSpeakEnd = { ui.post { talkTts = false; avatarSync(); checkConv() } }
         if (!Settings.canDrawOverlays(this)) { toast("Izin 'tampil di atas aplikasi lain' belum diberikan"); stopSelf(); return }
         buildDock()
     }
@@ -143,6 +184,11 @@ class OverlayService : Service() {
             A_TOGGLE -> setHidden(!dockHidden)
             A_STOP -> stopSelf()
             A_CHAT -> { if (dockHidden) setHidden(false); openChat() }
+            A_PREVIEW -> {
+                if (dockHidden) setHidden(false)
+                closeChat(false); closeSound(false); closeQuick(false); closeCrop()
+                ui.postDelayed({ if (alive && dockReady) unpeek { expand() } }, 250)
+            }
             A_REFRESH -> rebuild()
             A_PROJ -> onProjection(i.getIntExtra("rc", 0), parcelIntent(i))
             A_MIC -> { restorePanels(); if (i.getBooleanExtra("ok", false)) startVoice() else toast("Izin mikrofon ditolak") }
@@ -171,10 +217,13 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         alive = false; running = false
+        try { cbm?.removePrimaryClipChangedListener(clipListener) } catch (_: Exception) {}
         ui.removeCallbacksAndMessages(null)
+        waifuAv?.release(); waifuAv = null
         if (::voice.isInitialized) voice.shutdown()
         if (::grabber.isInitialized) grabber.stop()
         Sounds.stopAll()
+        closeCrop()
         listOfNotNull(panel, soundPanel, quickPanel).forEach { try { wm.removeView(it) } catch (_: Exception) {} }
         panel = null; soundPanel = null; quickPanel = null
         if (dockReady) try { wm.removeView(dock) } catch (_: Exception) {}
@@ -189,7 +238,11 @@ class OverlayService : Service() {
         val agent = current?.name ?: Prefs.str(this, "lastAgent").ifBlank { "belum dipilih" }
         val live = if (Prefs.bool(this, "live", false)) "aktif" else "mati"
         val layouts = listOf("Vertikal", "Horizontal", "Kipas", "Lingkaran", "Kotak", "Diagonal")
-        val big = "Agent: $agent\nLayar live: $live\nTata letak menu: ${layouts[Prefs.int(this, "menuLayout", 0).coerceIn(0, 5)]}\nKetuk untuk membuka pengaturan"
+        val big = "Agent: $agent
+Layar live: $live
+Karakter: ${Chars.active(this)?.name ?: "tidak ada"}
+Tata letak menu: ${layouts[Prefs.int(this, "menuLayout", 0).coerceIn(0, 5)]}
+Ketuk untuk membuka pengaturan"
         val b = Notification.Builder(this, "float").setSmallIcon(R.drawable.ic_stat).setLargeIcon(Logo.bitmap(this, 128))
             .setContentTitle(if (dockHidden) "FloatAI • tombol disembunyikan" else "FloatAI aktif")
             .setContentText("Agent: $agent  •  Layar live $live")
@@ -213,10 +266,11 @@ class OverlayService : Service() {
         else startForeground(1, n)
     }
 
-    // ------------------------------------------------------------------ dock
+    // ------------------------------------------------------------------ dock & mini-waifu
     private fun itemDefs() = listOf(
         ItemDef("chat", "chat", "Chat") { openChat() },
-        ItemDef("screen", "camera", "Tanya layar") { openChat { askScreen() } },
+        ItemDef("screen", "camera", "Tanya layar penuh") { openChat { askScreen(crop = false) } },
+        ItemDef("crop", "crop", "Potong layar (Crop)") { askScreen(crop = true) },
         ItemDef("mic", "mic", "Bicara") { startVoice() },
         ItemDef("sound", "music", "Soundboard") { openSound() },
         ItemDef("quick", "gear", "Pengaturan cepat") { openQuick() },
@@ -225,15 +279,34 @@ class OverlayService : Service() {
 
     private fun runLong() {
         when (Prefs.int(this, "longPress", 0)) {
-            1 -> openChat(); 2 -> startVoice(); 3 -> openSound(); 4 -> openChat { askScreen() }; 5 -> openQuick()
+            1 -> openChat(); 2 -> startVoice(); 3 -> openSound(); 4 -> openChat { askScreen(crop = false) }; 5 -> openQuick(); 6 -> askScreen(crop = true)
         }
+    }
+
+    private fun buildMainBubble(s: Int): View {
+        waifuAv?.release(); waifuAv = null; waifuBubble = null
+        val ch = Chars.active(this)
+        if (ch != null && Prefs.bool(this, "waifuBubble", false)) {
+            val fl = FrameLayout(this).apply {
+                background = Ui.oval(T.surface, T.a1(this@OverlayService), dp(2))
+            }
+            val av = Avatar(this)
+            av.view.scaleType = ImageView.ScaleType.CENTER_CROP
+            Ui.clipOval(av.view)
+            fl.addView(av.view, FrameLayout.LayoutParams(-1, -1))
+            av.load(ch) { av.setState("idle") }
+            waifuAv = av
+            waifuBubble = fl
+            return fl
+        }
+        return Logo.view(this, s)
     }
 
     private fun buildDock() {
         val s = Prefs.int(this, "bubbleSize", 56); val S = dp(s)
         val miniDp = Prefs.int(this, "miniSize", 44); miniPx = dp(miniDp); gapPx = dp(Prefs.int(this, "menuGap", 8))
         dock = FrameLayout(this).apply { alpha = baseAlpha() }
-        main = Logo.view(this, s)
+        main = buildMainBubble(s)
         val enabled = Prefs.str(this, "menuItems", Prefs.DEFAULT_MENU).split(",")
         val defs = itemDefs(); val active = defs.filter { it.key in enabled }.ifEmpty { defs.take(1) }
         menuBtns.clear()
@@ -255,7 +328,6 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = homeX; y = y0 }
-        // sentuhan di area kosong / di luar dock menutup menu
         dock.setOnTouchListener { _, e ->
             if (expanded && (e.action == MotionEvent.ACTION_OUTSIDE || e.action == MotionEvent.ACTION_DOWN)) { collapse(); true } else false
         }
@@ -294,6 +366,7 @@ class OverlayService : Service() {
 
     private fun rebuildDock() {
         collapse()
+        waifuAv?.release(); waifuAv = null
         if (dockReady) { try { wm.removeView(dock) } catch (_: Exception) {}; dockReady = false; peeked = false }
         if (Settings.canDrawOverlays(this)) buildDock()
         refreshNotif()
@@ -301,12 +374,12 @@ class OverlayService : Service() {
 
     private fun rebuild() {
         histories.clear()
-        closeChat(false); closeSound(false); closeQuick(false)
+        closeChat(false); closeSound(false); closeQuick(false); closeCrop()
         rebuildDock()
     }
 
     private fun applyDock() {
-        if (dockReady) dock.visibility = if (dockHidden || panel != null || soundPanel != null || quickPanel != null) View.GONE else View.VISIBLE
+        if (dockReady) dock.visibility = if (dockHidden || panel != null || soundPanel != null || quickPanel != null || cropView != null) View.GONE else View.VISIBLE
     }
 
     private fun setHidden(h: Boolean) {
@@ -345,7 +418,7 @@ class OverlayService : Service() {
     }
 
     private fun peek() {
-        if (Prefs.int(this, "autoHide", 0) <= 0 || expanded || peeked || dockHidden || panel != null || soundPanel != null || quickPanel != null || !dockReady) return
+        if (Prefs.int(this, "autoHide", 0) <= 0 || expanded || peeked || dockHidden || panel != null || soundPanel != null || quickPanel != null || cropView != null || !dockReady) return
         peeked = true
         val sz = screen(); val S = bubblePx()
         val left = dockLp.x + S / 2 < sz.x / 2
@@ -361,12 +434,11 @@ class OverlayService : Service() {
         animateTo(homeX, dockLp.y, then)
     }
 
-    /** Posisi pusat tiap tombol menu relatif terhadap pusat tombol utama, sesuai mode tata letak. */
     private fun layoutOffsets(n: Int): List<PointF> {
         val sz = screen(); val S = bubblePx(); val m = miniPx.toFloat(); val g = gapPx.toFloat()
         val bcx = dockLp.x + S / 2f; val bcy = dockLp.y + S / 2f
         val top = sbH().toFloat(); val bottom = sz.y - dp(6).toFloat(); val left = dp(4).toFloat(); val right = sz.x - dp(4).toFloat()
-        val start = S / 2f + g + m / 2f; val step = m + g
+        val start = S / 2f + g + m / 2f + dp(Prefs.int(this, "menuDist", 0)); val step = m + g
         val sx = if (bcx > sz.x / 2f) -1f else 1f; val sy = if (bcy > sz.y / 2f) -1f else 1f
         fun over(l: List<PointF>): Float {
             var o = 0f
@@ -379,8 +451,10 @@ class OverlayService : Service() {
         fun arc(span: Double, base: Double): List<PointF> {
             val b = Math.toRadians(base); val sp = Math.toRadians(span); val full = span >= 359
             val da = if (n <= 1) 0.0 else if (full) sp / n else sp / (n - 1)
-            var r = start.toDouble()
+            val minR = (S / 2f + m / 2f + dp(2)).toDouble(); val uR = dp(Prefs.int(this, "menuRadius", 0)).toDouble()
+            var r = (S / 2f + g + m / 2f).toDouble()
             if (n > 1) r = max(r, (m + g) / (2 * sin(da / 2)))
+            if (uR > 0) r = max(minR, uR)
             return List(n) { i -> val a = if (full) b + i * da else b - sp / 2 + i * da; PointF((r * cos(a)).toFloat(), (r * sin(a)).toFloat()) }
         }
         val ctr = Math.toDegrees(atan2((sz.y / 2f - bcy).toDouble(), (sz.x / 2f - bcx).toDouble()))
@@ -390,8 +464,8 @@ class OverlayService : Service() {
         when (Prefs.int(this, "menuLayout", 0)) {
             0 -> listOf(sy, -sy).forEach { d -> cands.add(List(n) { PointF(0f, d * (start + it * step)) }) }
             1 -> listOf(sx, -sx).forEach { d -> cands.add(List(n) { PointF(d * (start + it * step), 0f) }) }
-            2 -> turns.forEach { cands.add(arc(110.0, ctr + it)) }
-            3 -> { cands.add(arc(360.0, 0.0)); turns.forEach { cands.add(arc(200.0, ctr + it)) }; turns.forEach { cands.add(arc(110.0, ctr + it)) } }
+            2 -> turns.forEach { cands.add(arc(Prefs.int(this, "fanSpan", 150).toDouble(), ctr + it)) }
+            3 -> { cands.add(arc(360.0, 0.0)); turns.forEach { cands.add(arc(200.0, ctr + it)) }; turns.forEach { cands.add(arc(Prefs.int(this, "fanSpan", 150).toDouble(), ctr + it)) } }
             4 -> {
                 val cols = if (n <= 4) 2 else 3
                 signs.forEach { (a, b) -> cands.add(List(n) { PointF(a * (start + (it % cols) * step), b * (start + (it / cols) * step)) }) }
@@ -436,7 +510,7 @@ class OverlayService : Service() {
         dockLp.x = preX; dockLp.y = preY; upd(); scheduleIdle()
     }
 
-    // ------------------------------------------------------------------ izin / layar
+    // ------------------------------------------------------------------ izin / layar / crop
     private fun hidePanels() { listOfNotNull<View>(panel, soundPanel, quickPanel).forEach { it.visibility = View.INVISIBLE } }
     private fun restorePanels() { listOfNotNull<View>(panel, soundPanel, quickPanel).forEach { it.visibility = View.VISIBLE } }
 
@@ -468,7 +542,7 @@ class OverlayService : Service() {
         if (panel != null) buildQuick()
     }
 
-    private fun capture(done: (Shot?) -> Unit) {
+    private fun captureBitmap(done: (Bitmap?) -> Unit) {
         if (!grabber.active) { done(null); return }
         val hide = ArrayList<View>()
         listOfNotNull<View>(panel, soundPanel, quickPanel).forEach { if (it.visibility == View.VISIBLE) hide.add(it) }
@@ -479,20 +553,71 @@ class OverlayService : Service() {
             val bmp = try { grabber.grab() } catch (_: Exception) { null }
             hide.forEach { it.visibility = View.VISIBLE }
             applyDock()
-            if (bmp == null || !alive) done(null) else {
-                Thread {
-                    val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 75, os)
-                    val th = Bitmap.createScaledBitmap(bmp, 160, (160f * bmp.height / bmp.width).toInt().coerceAtLeast(1), true)
-                    bmp.recycle()
-                    val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP)
-                    ui.post { done(Shot(b64, th)) }
-                }.start()
-            }
+            done(if (alive) bmp else { bmp?.recycle(); null })
         }, 380)
     }
 
-    private fun askScreen() { if (!grabber.active) askProjection { takeShot() } else takeShot() }
+    private fun encodeShot(bmp: Bitmap, done: (Shot) -> Unit) {
+        Thread {
+            val os = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 78, os)
+            val th = Bitmap.createScaledBitmap(bmp, 160, (160f * bmp.height / bmp.width).toInt().coerceAtLeast(1), true)
+            bmp.recycle()
+            val b64 = Base64.encodeToString(os.toByteArray(), Base64.NO_WRAP)
+            ui.post { done(Shot(b64, th)) }
+        }.start()
+    }
+
+    private fun capture(done: (Shot?) -> Unit) {
+        captureBitmap { bmp ->
+            if (bmp == null) done(null) else encodeShot(bmp) { done(it) }
+        }
+    }
+
+    private fun askScreen(crop: Boolean = false) {
+        if (!grabber.active) askProjection { if (crop) openCropper() else takeShot() }
+        else if (crop) openCropper() else takeShot()
+    }
+
     private fun takeShot() { capture { s -> if (s == null) toast("Gagal menangkap layar") else setShot(s) } }
+
+    private fun openCropper() {
+        if (cropView != null) return
+        captureBitmap { bmp ->
+            if (bmp == null) { toast("Gagal menangkap layar"); return@captureBitmap }
+            hidePanels()
+            val cv = CropOverlay(this, bmp,
+                onDone = { cropped ->
+                    closeCrop()
+                    encodeShot(cropped) { s ->
+                        openChat { setShot(s) }
+                    }
+                },
+                onCancel = {
+                    closeCrop()
+                    restorePanels()
+                }
+            )
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            wm.addView(cv, lp)
+            cropView = cv
+            applyDock()
+        }
+    }
+
+    private fun closeCrop() {
+        val cv = cropView ?: return
+        cropView = null
+        try { wm.removeView(cv) } catch (_: Exception) {}
+        restorePanels()
+        applyDock()
+    }
+
     private fun setShot(s: Shot) {
         shot = s; if (panel == null) return
         shotImg.setImageBitmap(s.thumb); shotRow.visibility = View.VISIBLE; scrollDown()
@@ -508,24 +633,55 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------ chat
     private fun openChat(after: (() -> Unit)? = null) {
         if (panel != null) { after?.invoke(); return }
-        closeSound(false); closeQuick(false)
+        closeSound(false); closeQuick(false); closeCrop()
         val agents = Prefs.agents(this)
+        val cs = ctrl(); val ch = Chars.active(this); val mode = Prefs.int(this, "avMode", 0)
         val p = Panel(this) { closeChat() }.apply {
             orientation = LinearLayout.VERTICAL; background = Ui.glass(this@OverlayService)
             setPadding(dp(12), dp(12), dp(12), dp(10))
         }
-        chips = LinearLayout(this)
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, LinearLayout.LayoutParams(0, -2, 1f))
-        ttsBtn = Ui.iconBtn(this, if (Prefs.bool(this, "speak", false)) "speaker" else "speaker_off", 34) { toggleSpeak() }
-        header.addView(ttsBtn, lpL(dp(34), dp(34), dp(6)))
-        header.addView(Ui.iconBtn(this, "music", 34) { openSound() }, lpL(dp(34), dp(34), dp(6)))
-        header.addView(Ui.iconBtn(this, "trash", 34) { clearChat() }, lpL(dp(34), dp(34), dp(6)))
-        header.addView(Ui.iconBtn(this, "close", 34) { closeChat() }, lpL(dp(34), dp(34), dp(6)))
+        header.addView(Ui.iconBtn(this, "back", cs) { closeChat() }, lpL(cs, cs))
+        val ttl = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        ttl.addView(Ui.tv(this, ch?.name ?: "FloatAI Chat", 16f, T.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        subTv = Ui.tv(this, "", 11f, T.text2).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        ttl.addView(subTv)
+        header.addView(ttl, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        ttsBtn = Ui.iconBtn(this, if (Prefs.bool(this, "speak", false)) "speaker" else "speaker_off", cs) { toggleSpeak() }
+        header.addView(ttsBtn, lpL(cs, cs, dp(6)))
+        header.addView(Ui.iconBtn(this, "music", cs) { openSound() }, lpL(cs, cs, dp(6)))
+        header.addView(Ui.iconBtn(this, "trash", cs) { clearChat() }, lpL(cs, cs, dp(6)))
         p.addView(header)
+        // agent
+        chips = LinearLayout(this)
+        p.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        // avatar
+        avatar = null; avLabel = null
+        if (ch != null) {
+            val av = Avatar(this); avatar = av
+            av.view.setOnClickListener { poke() }
+            av.view.setOnLongClickListener { cycleChar(); true }
+            if (mode == 0) {
+                val box = FrameLayout(this).apply { background = Ui.rect(this@OverlayService, T.surface2, 18) }
+                box.addView(av.view, FrameLayout.LayoutParams(-1, -1))
+                val tag = Ui.tv(this, "", 12f, Color.WHITE, true).apply {
+                    background = Ui.rect(this@OverlayService, 0x88000000.toInt(), 12); setPadding(dp(10), dp(4), dp(10), dp(4))
+                }
+                avLabel = tag
+                box.addView(tag, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(8), 0, 0, dp(8)) })
+                p.addView(box, LinearLayout.LayoutParams(-1, dp(Prefs.int(this, "avH", 130))).apply { topMargin = dp(8) })
+            }
+        }
+        // pesan
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
         scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(list) }
-        p.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
+        val msgArea = FrameLayout(this)
+        if (ch != null && mode == 1) {
+            avatar!!.view.alpha = Prefs.int(this, "avAlpha", 70) / 100f
+            msgArea.addView(avatar!!.view, FrameLayout.LayoutParams(-1, -1))
+        }
+        msgArea.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        p.addView(msgArea, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
         quick = LinearLayout(this)
         p.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quick) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         shotImg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; Ui.clip(this, dp(8).toFloat()) }
@@ -534,32 +690,60 @@ class OverlayService : Service() {
             setPadding(dp(8), dp(6), dp(8), dp(6))
             addView(shotImg, LinearLayout.LayoutParams(dp(40), dp(40)))
             addView(Ui.tv(this@OverlayService, "Screenshot terlampir", 13f, T.text2), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
-            addView(Ui.iconBtn(this@OverlayService, "close", 28) { clearShot() }, lpL(dp(28), dp(28)))
+            addView(Ui.iconBtn(this@OverlayService, "close", 36) { clearShot() }, lpL(dp(36), dp(36)))
         }
         p.addView(shotRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         input = Ui.input(this, "Tulis pesan…").apply {
-            setSingleLine(false); maxLines = 4
+            setSingleLine(false); maxLines = 4; textSize = 16f; minHeight = cs
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
-        micBtn = Ui.iconBtn(this, "mic", 42) { onMic() }
-        val send = Ui.iconBtn(this, "send", 42, Color.WHITE) { onSend() }.apply { background = Ui.gradOval(this@OverlayService) }
+        micBtn = Ui.iconBtn(this, "mic", cs) { onMic() }
+        // Support Walkie-Talkie Hold-to-Speak
+        micBtn.setOnTouchListener { v, e ->
+            if (!Prefs.bool(this, "walkie", false)) return@setOnTouchListener false
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(.9f).scaleY(.9f).setDuration(80).start()
+                    if (!voice.listening) { walkieHeld = true; startVoice() }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    if (walkieHeld && voice.listening) { walkieHeld = false; voice.stop() }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val send = Ui.iconBtn(this, "send", cs, Color.WHITE) { onSend() }.apply { background = Ui.gradOval(this@OverlayService) }
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        row.addView(Ui.iconBtn(this, "camera", 42) { askScreen() })
+        val camBtn = Ui.iconBtn(this, "camera", cs) { askScreen(crop = false) }.apply {
+            setOnLongClickListener { askScreen(crop = true); true }
+        }
+        row.addView(camBtn)
         row.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
-        row.addView(micBtn, lpL(dp(42), dp(42), dp(8)))
-        row.addView(send, lpL(dp(42), dp(42), dp(8)))
+        row.addView(micBtn, lpL(cs, cs, dp(8)))
+        row.addView(send, lpL(cs, cs, dp(8)))
         p.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         current = agents.firstOrNull { it.name == Prefs.str(this, "lastAgent") } ?: agents.firstOrNull()
+        subTv?.text = current?.let { "Agent: ${it.name}" } ?: "Belum ada agent"
         wm.addView(p, panelLp(chatH(), true)); panel = p; Ui.animIn(p); applyDock()
         buildChips(agents); buildQuick(); render()
         shot?.let { setShot(it) }
+        avatar?.load(ch) { onAvatarReady() }
         after?.invoke()
     }
 
     private fun closeChat(anim: Boolean = true) {
         val p = panel ?: return
         panel = null
+        finishTyping()
+        timedRun?.let { ui.removeCallbacks(it) }; timedRun = null; timedTalk = false
+        convRun?.let { ui.removeCallbacks(it) }; convRun = null
+        talkTts = false; talkTyping = false
+        avatar?.release(); avatar = null; avLabel = null; subTv = null
         voice.cancel(); voice.stopSpeaking()
         try { (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(p.windowToken, 0) } catch (_: Exception) {}
         val fin = { try { wm.removeView(p) } catch (_: Exception) {}; applyDock(); scheduleIdle() }
@@ -569,13 +753,13 @@ class OverlayService : Service() {
     private fun buildChips(agents: List<Agent>) {
         chips.removeAllViews()
         agents.forEach { a ->
-            val c = Ui.chip(this, a.name, a.name == current?.name, 13f) { switchAgent(a) }
+            val c = Ui.chip(this, a.name, a.name == current?.name, chipSp(), chipVp()) { switchAgent(a) }
             c.tag = a.name; chips.addView(c, lpL(-2, -2, dp(6)))
         }
     }
 
     private fun switchAgent(a: Agent) {
-        current = a; Prefs.put(this, "lastAgent", a.name)
+        current = a; Prefs.put(this, "lastAgent", a.name); subTv?.text = "Agent: ${a.name}"
         for (i in 0 until chips.childCount) Ui.chipStyle(this, chips.getChildAt(i) as TextView, chips.getChildAt(i).tag == a.name)
         render(); refreshNotif()
     }
@@ -583,11 +767,13 @@ class OverlayService : Service() {
     private fun buildQuick() {
         if (panel == null) return
         quick.removeAllViews()
+        val sp = chipSp(); val vp = chipVp()
         val live = Prefs.bool(this, "live", false)
-        quick.addView(Ui.chip(this, if (live) "● Layar live" else "○ Layar live", live, 12f) { toggleLive() }, lpL(-2, -2, dp(6)))
-        quick.addView(Ui.chip(this, "Tempel", false, 12f) { pasteClipboard() }, lpL(-2, -2, dp(6)))
+        quick.addView(Ui.chip(this, if (live) "● Layar live" else "○ Layar live", live, sp, vp) { toggleLive() }, lpL(-2, -2, dp(6)))
+        quick.addView(Ui.chip(this, "✂ Crop", false, sp, vp) { askScreen(crop = true) }, lpL(-2, -2, dp(6)))
+        quick.addView(Ui.chip(this, "Tempel", false, sp, vp) { pasteClipboard() }, lpL(-2, -2, dp(6)))
         Prefs.quicks(this).forEach { q ->
-            quick.addView(Ui.chip(this, q.name, false, 12f) { if (!busy) sendWith(q.text, q.screen) }, lpL(-2, -2, dp(6)))
+            quick.addView(Ui.chip(this, q.name, false, sp, vp) { if (!busy) { lastWasVoice = false; sendWith(q.text, q.screen) } }, lpL(-2, -2, dp(6)))
         }
     }
 
@@ -602,14 +788,33 @@ class OverlayService : Service() {
         val a = current
         if (a == null) { addMsg("Belum ada agent. Buka FloatAI → tab Agent untuk menambahkan.", false); return }
         val h = hist(a)
-        if (h.isEmpty()) addMsg("Halo! Ada yang bisa saya bantu? Gunakan kamera untuk menanyakan isi layar, atau mikrofon untuk bicara.", false)
-        h.forEach { addMsg(if (it.role == "user") it.text else Md.render(it.text), it.role == "user") }
+        if (h.isEmpty()) addMsg(Chars.active(this)?.greeting?.ifBlank { null } ?: "Halo! Ada yang bisa saya bantu? Gunakan kamera untuk menanyakan isi layar, atau mikrofon untuk bicara.", false)
+        h.forEach { addMsg(if (it.role == "user") it.text else Md.render(it.text), it.role == "user", rawSource = it.text) }
     }
 
-    private fun addMsg(text: CharSequence, user: Boolean, thumb: Bitmap? = null): TextView {
+    private fun bubbleBg(user: Boolean): android.graphics.drawable.Drawable {
+        val d = if (user) Ui.grad(this, 16) else Ui.rect(this, T.surface2, 16, T.stroke)
+        if (avatar != null && Prefs.int(this, "avMode", 0) == 1) d.setAlpha(205)
+        return d
+    }
+
+    private fun copyText(label: String, text: CharSequence) {
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
+        toast("$label disalin")
+    }
+
+    private fun shareText(text: String) {
+        val i = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(Intent.createChooser(i, "Bagikan jawaban").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun addMsg(text: CharSequence, user: Boolean, thumb: Bitmap? = null, rawSource: String? = null): TextView {
         val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = if (user) Ui.grad(this@OverlayService, 16) else Ui.rect(this@OverlayService, T.surface2, 16, T.stroke)
+            orientation = LinearLayout.VERTICAL; background = bubbleBg(user)
             setPadding(dp(12), dp(9), dp(12), dp(9))
         }
         if (thumb != null) {
@@ -617,10 +822,36 @@ class OverlayService : Service() {
             col.addView(iv, LinearLayout.LayoutParams(dp(120), maxOf(dp(40), dp(120) * thumb.height / thumb.width)).apply { bottomMargin = dp(6) })
         }
         val tv = Ui.tv(this, text, Prefs.int(this, "textSize", 14).toFloat(), if (user) Color.WHITE else T.text)
+        tv.tag = rawSource ?: text.toString()
         col.addView(tv)
+
+        if (!user) {
+            val actions = LinearLayout(this).apply {
+                gravity = Gravity.END; setPadding(0, dp(6), 0, 0)
+            }
+            val copyBtn = Ui.iconBtn(this, "copy", 26, T.text2, 0x22FFFFFF) {
+                val raw = tv.tag?.toString() ?: tv.text.toString()
+                copyText("Jawaban", Md.plain(raw))
+            }
+            val codeBtn = Ui.iconBtn(this, "code", 26, T.text2, 0x22FFFFFF) {
+                val raw = tv.tag?.toString() ?: tv.text.toString()
+                val code = Md.extractCode(raw)
+                if (code.isNotEmpty()) copyText("Kode", code) else toast("Tidak ada blok kode")
+            }
+            val shareBtn = Ui.iconBtn(this, "share", 26, T.text2, 0x22FFFFFF) {
+                val raw = tv.tag?.toString() ?: tv.text.toString()
+                shareText(Md.plain(raw))
+            }
+            actions.addView(copyBtn, lpL(dp(26), dp(26)))
+            actions.addView(codeBtn, lpL(dp(26), dp(26), dp(6)))
+            actions.addView(shareBtn, lpL(dp(26), dp(26), dp(6)))
+            col.addView(actions)
+        }
+
         col.setOnLongClickListener {
-            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("AI", tv.text))
-            toast("Pesan disalin"); true
+            val raw = tv.tag?.toString() ?: tv.text.toString()
+            copyText("Pesan", if (user) raw else Md.plain(raw))
+            true
         }
         list.addView(col, LinearLayout.LayoutParams(-2, -2).apply {
             gravity = if (user) Gravity.END else Gravity.START; topMargin = dp(6)
@@ -632,11 +863,12 @@ class OverlayService : Service() {
 
     private fun scrollDown() { scroll.post { scroll.smoothScrollTo(0, list.height) } }
 
-    private fun onSend() {
+    private fun onSend(fromVoice: Boolean = false) {
         if (busy) return
         val t = input.text.toString().trim()
         if (t.isEmpty() && shot == null) return
         input.setText("")
+        lastWasVoice = fromVoice
         sendWith(t, false)
     }
 
@@ -652,15 +884,18 @@ class OverlayService : Service() {
 
     private fun doSend(text: String, s: Shot?) {
         val a = current ?: return
+        finishTyping(); voice.stopSpeaking(); talkTts = false; timedTalk = false
+        convRun?.let { ui.removeCallbacks(it) }
+        val key = hkey(a)
         val t = text.ifBlank { "Jelaskan gambar ini." }
         val h = hist(a)
         h.add(Msg("user", t, s?.b64))
         clearShot()
-        addMsg(t, true, s?.thumb)
-        val ph = addMsg("Berpikir…", false)
+        addMsg(t, true, s?.thumb, rawSource = t)
+        val ph = addMsg("Berpikir…", false, rawSource = "")
         val an = ObjectAnimator.ofFloat(ph, "alpha", .35f, 1f).apply { duration = 700; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE; start() }
-        busy = true
-        val sys = Prefs.str(this, "system", "")
+        busy = true; avatarSync()
+        val sys = systemPrompt()
         Thread {
             var ok: String? = null; var err: String? = null
             try { ok = AiClient.chat(a, h.toList(), sys) } catch (e: Exception) { err = e.message ?: "Gagal" }
@@ -669,22 +904,125 @@ class OverlayService : Service() {
                 if (!alive) return@post
                 val o = ok; val e = err
                 if (o != null) {
+                    var body = o; var emo: String? = null
+                    emotionRx.find(body)?.let { m -> emo = m.groupValues[1].lowercase(); body = body.substring(m.value.length) }
+                    if (emo == "neutral") emo = null
                     h[h.lastIndex] = h.last().copy(image = null)
-                    h.add(Msg("assistant", o))
-                    Prefs.saveHistory(this, a.name, h)
-                    ph.text = Md.render(o); scrollDown()
-                    if (Prefs.bool(this, "speak", false)) voice.speak(o, lang())
+                    h.add(Msg("assistant", body))
+                    Prefs.saveHistory(this, key, h)
+                    ph.tag = body
+                    if (panel != null) deliver(ph, body, emo)
                 } else {
                     h.removeAt(h.size - 1)
-                    ph.text = "⚠ $e"; ph.setTextColor(T.danger); scrollDown()
+                    ph.text = "⚠ $e"; ph.setTextColor(T.danger); scrollDown(); avatarSync()
                 }
             }
         }.start()
     }
 
+    private fun systemPrompt(): String {
+        val ch = Chars.active(this); val sb = StringBuilder()
+        if (ch != null) {
+            sb.append("Kamu berperan sebagai karakter bernama ${ch.name}. ${ch.persona}
+")
+            if (listOf("happy", "sad", "angry", "surprised").any { ch.images[it].orEmpty().isNotEmpty() })
+                sb.append("Awali setiap balasan dengan satu tag emosi dalam kurung siku, pilih salah satu: [happy], [sad], [angry], [surprised], [neutral], sesuai suasana. Setelah tag, lanjutkan balasan secara alami tanpa menjelaskan tag itu.
+")
+        }
+        sb.append(Prefs.str(this, "system", ""))
+        return sb.toString().trim()
+    }
+
+    // ---- karakter & avatar
+    private fun avatarSync() {
+        val a = avatar ?: return
+        val st = when { talkTyping || talkTts || timedTalk -> "talk"; busy -> "think"; voice.listening -> "listen"; else -> "idle" }
+        a.setState(st, if (st == "talk") talkEmotion else null)
+        avLabel?.text = (Chars.active(this)?.name ?: "") + " • " + when (st) { "talk" -> "Berbicara"; "think" -> "Berpikir…"; "listen" -> "Mendengarkan…"; else -> "Standby" }
+    }
+
+    private fun onAvatarReady() {
+        avatarSync()
+        val ch = Chars.active(this); val a = current
+        if (ch != null && a != null && ch.greeting.isNotBlank() && hist(a).isEmpty()) startTimedTalk((ch.greeting.length * 45L).coerceIn(1500L, 6000L), null)
+    }
+
+    private fun startTimedTalk(ms: Long, emo: String?) {
+        timedRun?.let { ui.removeCallbacks(it) }
+        timedTalk = true; talkEmotion = emo; avatarSync()
+        val r = Runnable { timedTalk = false; timedRun = null; avatarSync() }
+        timedRun = r; ui.postDelayed(r, ms)
+    }
+
+    private fun poke() {
+        val av = avatar ?: return
+        if (busy) return
+        val ch = Chars.active(this)
+        val hasHappy = ch?.images?.get("happy").orEmpty().isNotEmpty()
+        startTimedTalk(1300L, if (hasHappy) "happy" else null)
+        av.view.animate().scaleX(1.07f).scaleY(1.07f).setDuration(140).withEndAction {
+            av.view.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        }.start()
+    }
+
+    private fun cycleChar() {
+        val l = Chars.all(this)
+        if (l.size < 2) { toast("Baru ada satu karakter"); return }
+        val i = l.indexOfFirst { it.id == (Chars.active(this)?.id ?: "") }
+        val n = l[(i + 1).mod(l.size)]
+        Prefs.put(this, "charId", n.id); toast("Karakter: ${n.name}")
+        finishTyping(); voice.stopSpeaking(); talkTts = false; timedTalk = false
+        avatar?.load(n) { onAvatarReady() }
+        render(); refreshNotif()
+    }
+
+    private fun finishTyping() {
+        typer?.let { ui.removeCallbacks(it); typerTv?.text = Md.render(typerFull) }
+        typer = null; talkTyping = false
+    }
+
+    private fun startTyper(tv: TextView, full: String) {
+        finishTyping()
+        val k = max(Prefs.int(this, "typeSpeed", 3), ceil(full.length / 170.0).toInt())
+        var n = 0
+        talkTyping = true; typerTv = tv; typerFull = full; avatarSync()
+        val r = object : Runnable {
+            override fun run() {
+                n = min(full.length, n + k)
+                if (n < full.length && Character.isHighSurrogate(full[n - 1])) n++
+                tv.text = Md.render(full.substring(0, n))
+                scroll.post { scroll.scrollTo(0, max(0, list.height - scroll.height)) }
+                if (n >= full.length) { typer = null; talkTyping = false; avatarSync(); checkConv() } else ui.postDelayed(this, 35)
+            }
+        }
+        typer = r; ui.post(r)
+    }
+
+    private fun deliver(tv: TextView, body: String, emo: String?) {
+        talkEmotion = emo
+        if (Prefs.bool(this, "speak", false) || (Prefs.bool(this, "voiceConv", false) && lastWasVoice)) {
+            val ch = Chars.active(this)
+            talkTts = voice.speak(body, lang(), (ch?.pitch ?: 100) / 100f, (ch?.rate ?: 100) / 100f)
+        }
+        if (avatar != null && Prefs.bool(this, "typewriter", true)) startTyper(tv, body)
+        else {
+            tv.text = Md.render(body); scrollDown()
+            if (avatar != null && !talkTts) startTimedTalk((body.length * 35L).coerceIn(1500L, 10000L), emo)
+        }
+        avatarSync()
+        if (!talkTyping && !talkTts && !timedTalk) checkConv()
+    }
+
+    private fun checkConv() {
+        if (!Prefs.bool(this, "voiceConv", false) || !lastWasVoice || panel == null || busy || talkTyping || talkTts || voice.listening) return
+        convRun?.let { ui.removeCallbacks(it) }
+        val r = Runnable { convRun = null; if (panel != null && !busy && !talkTyping && !talkTts && !voice.listening) voice.start(lang()) }
+        convRun = r; ui.postDelayed(r, 600)
+    }
+
     private fun clearChat() {
         val a = current ?: return
-        hist(a).clear(); Prefs.saveHistory(this, a.name, emptyList()); clearShot(); render()
+        hist(a).clear(); Prefs.saveHistory(this, hkey(a), emptyList()); clearShot(); render()
     }
 
     private fun toggleSpeak() {
@@ -718,7 +1056,7 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------ soundboard
     private fun openSound() {
         if (soundPanel != null) return
-        closeChat(false); closeQuick(false)
+        closeChat(false); closeQuick(false); closeCrop()
         sbEdit = false
         val p = Panel(this) { closeSound() }.apply {
             orientation = LinearLayout.VERTICAL; background = Ui.glass(this@OverlayService); setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -735,11 +1073,12 @@ class OverlayService : Service() {
         val keep = sbScroll?.scrollY ?: 0
         p.removeAllViews()
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(Ui.tv(this, "Soundboard", 17f, T.text, true), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
-        header.addView(Ui.iconBtn(this, "gear", 34, if (sbEdit) Color.WHITE else T.text, if (sbEdit) T.a1(this) else T.surface2) { sbEdit = !sbEdit; fillSound(p) }, lpL(dp(34), dp(34), dp(6)))
-        header.addView(Ui.iconBtn(this, "stop", 34) { Sounds.stopAll() }, lpL(dp(34), dp(34), dp(6)))
-        header.addView(Ui.iconBtn(this, "chat", 34) { openChat() }, lpL(dp(34), dp(34), dp(6)))
-        header.addView(Ui.iconBtn(this, "close", 34) { closeSound() }, lpL(dp(34), dp(34), dp(6)))
+        val cs = ctrl()
+        header.addView(Ui.iconBtn(this, "back", cs) { closeSound() }, lpL(cs, cs))
+        header.addView(Ui.tv(this, "Soundboard", 17f, T.text, true), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        header.addView(Ui.iconBtn(this, "gear", cs, if (sbEdit) Color.WHITE else T.text, if (sbEdit) T.a1(this) else T.surface2) { sbEdit = !sbEdit; fillSound(p) }, lpL(cs, cs, dp(8)))
+        header.addView(Ui.iconBtn(this, "stop", cs) { Sounds.stopAll() }, lpL(cs, cs, dp(8)))
+        header.addView(Ui.iconBtn(this, "chat", cs) { openChat() }, lpL(cs, cs, dp(8)))
         p.addView(header)
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -797,30 +1136,54 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------ pengaturan cepat
     private fun openQuick() {
         if (quickPanel != null) return
-        closeChat(false); closeSound(false)
+        closeChat(false); closeSound(false); closeCrop()
         val p = Panel(this) { closeQuick() }.apply {
             orientation = LinearLayout.VERTICAL; background = Ui.glass(this@OverlayService); setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(Ui.tv(this, "Pengaturan cepat", 17f, T.text, true), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
-        header.addView(Ui.iconBtn(this, "home", 34) { closeQuick(); startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, lpL(dp(34), dp(34), dp(6)))
-        header.addView(Ui.iconBtn(this, "close", 34) { closeQuick() }, lpL(dp(34), dp(34), dp(6)))
+        val cs = ctrl()
+        header.addView(Ui.iconBtn(this, "back", cs) { closeQuick() }, lpL(cs, cs))
+        header.addView(Ui.tv(this, "Pengaturan cepat", 17f, T.text, true), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        header.addView(Ui.iconBtn(this, "home", cs) { closeQuick(); startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, lpL(cs, cs, dp(8)))
         p.addView(header)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(Ui.sliderRow(this, "Ukuran tombol", 36, 96, Prefs.int(this, "bubbleSize", 56), " dp", {}, { Prefs.put(this, "bubbleSize", it); rebuildDock() }))
         body.addView(Ui.sliderRow(this, "Transparansi tombol", 20, 100, Prefs.int(this, "alpha", 100), "%", { Prefs.put(this, "alpha", it); if (dockReady) dock.alpha = baseAlpha() }, {}))
         body.addView(Ui.sliderRow(this, "Transparansi panel", 20, 100, Prefs.int(this, "panelA", 96), "%", { Prefs.put(this, "panelA", it); applyGlass() }, {}))
-        body.addView(Ui.sliderRow(this, "Tinggi panel chat", 40, 90, Prefs.int(this, "panelH", 62), "%", {}, { Prefs.put(this, "panelH", it) }))
+        body.addView(Ui.sliderRow(this, "Tinggi panel chat", 40, 90, Prefs.int(this, "panelH", 70), "%", {}, { Prefs.put(this, "panelH", it) }))
         body.addView(Ui.tv(this, "Tata letak menu tombol", 15f).apply { setPadding(0, dp(8), 0, dp(4)) })
         body.addView(Ui.choice(this, listOf("Vertikal", "Horizontal", "Kipas", "Lingkaran", "Kotak", "Diagonal"), Prefs.int(this, "menuLayout", 0)) {
             Prefs.put(this, "menuLayout", it); refreshNotif()
         })
+        body.addView(Ui.sliderRow(this, "Jarak menu garis/kotak/diagonal", 0, 80, Prefs.int(this, "menuDist", 0), " dp", {}, { Prefs.put(this, "menuDist", it) }))
+        body.addView(Ui.sliderRow(this, "Radius kipas/lingkaran (0 = otomatis)", 0, 200, Prefs.int(this, "menuRadius", 0), " dp", {}, { Prefs.put(this, "menuRadius", it) }))
+        body.addView(Ui.sliderRow(this, "Sudut kipas", 60, 300, Prefs.int(this, "fanSpan", 150), "°", {}, { Prefs.put(this, "fanSpan", it) }))
+        body.addView(Ui.sliderRow(this, "Ukuran tombol kontrol", 36, 64, Prefs.int(this, "ctrlSize", 46), " dp", {}, { Prefs.put(this, "ctrlSize", it) }))
+        body.addView(Ui.ghost(this, "Pratinjau menu tombol") { closeQuick(); ui.postDelayed({ if (alive && dockReady) unpeek { expand() } }, 300) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val chars = Chars.all(this)
+        if (chars.isNotEmpty()) {
+            body.addView(Ui.tv(this, "Karakter di chat", 15f).apply { setPadding(0, dp(10), 0, dp(4)) })
+            val on = Prefs.bool(this, "avatarOn", true); val aid = Chars.active(this)?.id
+            body.addView(Ui.choice(this, listOf("Mati") + chars.map { it.name }, if (!on) 0 else chars.indexOfFirst { it.id == aid } + 1) {
+                if (it == 0) Prefs.put(this, "avatarOn", false) else { Prefs.put(this, "avatarOn", true); Prefs.put(this, "charId", chars[it - 1].id) }
+                rebuildDock(); refreshNotif()
+            })
+            body.addView(Ui.switchRow(this, "Wajah karakter di gelembung melayang", "Ganti logo bulat menjadi foto karakter aktif", Prefs.bool(this, "waifuBubble", false)) {
+                Prefs.put(this, "waifuBubble", it); rebuildDock()
+            })
+        }
         body.addView(Ui.tv(this, "Sembunyi otomatis", 15f).apply { setPadding(0, dp(10), 0, dp(4)) })
         val ahv = listOf(0, 5, 10, 30)
         body.addView(Ui.choice(this, listOf("Mati", "5 dtk", "10 dtk", "30 dtk"), ahv.indexOf(Prefs.int(this, "autoHide", 0)).coerceAtLeast(0)) { Prefs.put(this, "autoHide", ahv[it]) })
         body.addView(Ui.switchRow(this, "Layar live", "Kirim layar di setiap pesan", Prefs.bool(this, "live", false)) {
             Prefs.put(this, "live", it); refreshNotif()
             if (it && !grabber.active) askProjection(null)
+        })
+        body.addView(Ui.switchRow(this, "Pantau clipboard", "Tawarkan bantuan saat menyalin teks", Prefs.bool(this, "clipWatch", false)) {
+            Prefs.put(this, "clipWatch", it)
+        })
+        body.addView(Ui.switchRow(this, "Mode Walkie-Talkie", "Tahan tombol mic untuk bicara, lepas untuk kirim", Prefs.bool(this, "walkie", false)) {
+            Prefs.put(this, "walkie", it)
         })
         body.addView(Ui.switchRow(this, "Bacakan balasan", null, Prefs.bool(this, "speak", false)) { Prefs.put(this, "speak", it) })
         body.addView(Ui.switchRow(this, "Blur latar panel", "Android 12+, tergantung perangkat", Prefs.bool(this, "blur", false)) { Prefs.put(this, "blur", it) })
