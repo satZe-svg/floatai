@@ -18,8 +18,7 @@ object Md {
         val sb = SpannableStringBuilder()
         src.split("```").forEachIndexed { i, part ->
             if (i % 2 == 1) {
-                val code = part.substringAfter('
-', part).trimEnd()
+                val code = part.substringAfter('\n').trimEnd()
                 val s = sb.length; sb.append(code)
                 sb.setSpan(TypefaceSpan("monospace"), s, sb.length, F)
                 sb.setSpan(BackgroundColorSpan(0x33000000), s, sb.length, F)
@@ -30,9 +29,7 @@ object Md {
     }
 
     fun extractCode(src: String): String =
-        codeBlockRx.findAll(src).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("
-
-")
+        codeBlockRx.findAll(src).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("\n")
 
     fun plain(src: String): String = src
         .replace(Regex("```(?:[a-zA-Z0-9_+-]+)?\n([\s\S]*?)```"), "$1")
@@ -43,8 +40,7 @@ object Md {
         .trim()
 
     private fun inline(sb: SpannableStringBuilder, text: String) {
-        val lines = text.split("
-")
+        val lines = text.split("\n")
         lines.forEachIndexed { idx, raw ->
             var line = raw; var head = false
             Regex("^#{1,6}\s+").find(line)?.let { head = true; line = line.substring(it.value.length) }
@@ -72,8 +68,7 @@ object Md {
             }
             sb.append(line.substring(last))
             if (head) { sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, F); sb.setSpan(RelativeSizeSpan(1.1f), start, sb.length, F) }
-            if (idx < lines.lastIndex) sb.append("
-")
+            if (idx < lines.lastIndex) sb.append("\n")
         }
     }
 }
