@@ -471,7 +471,7 @@ class OverlayService : Service() {
                 signs.forEach { (a, b) -> cands.add(List(n) { val d = d0 + it * step; PointF(a * d * 0.7071f, b * d * 0.7071f) }) }
             }
         }
-        return cands.firstOrNull { over(it) == 0f } ?: cands.minByOrNull { over(it) }!!
+        return cands.firstOrNull { over(it) == 0f } ?: cands.minByOrNull { over(it) } ?: emptyList()
     }
 
     private fun expand() {
@@ -479,6 +479,7 @@ class OverlayService : Service() {
         val S = bubblePx(); val m = miniPx; val n = menuBtns.size
         preX = dockLp.x; preY = dockLp.y
         val offs = layoutOffsets(n)
+        if (offs.size < n) return
         val lefts = IntArray(n) { (S / 2f + offs[it].x - m / 2f).roundToInt() }
         val tops = IntArray(n) { (S / 2f + offs[it].y - m / 2f).roundToInt() }
         val minX = min(0, lefts.minOrNull() ?: 0); val minY = min(0, tops.minOrNull() ?: 0)
@@ -900,9 +901,10 @@ class OverlayService : Service() {
                 if (!alive) return@post
                 val o = ok; val e = err
                 if (o != null) {
-                    var body = o; var emo: String? = null
-                    emotionRx.find(body)?.let { m -> emo = m.groupValues[1].lowercase(); body = body.substring(m.value.length) }
-                    if (emo == "neutral") emo = null
+                    val match = emotionRx.find(o)
+                    val rawEmo = match?.groupValues?.get(1)?.lowercase()
+                    val emo = if (rawEmo == "neutral") null else rawEmo
+                    val body = if (match != null) o.substring(match.value.length) else o
                     h[h.lastIndex] = h.last().copy(image = null)
                     h.add(Msg("assistant", body))
                     Prefs.saveHistory(this, key, h)
