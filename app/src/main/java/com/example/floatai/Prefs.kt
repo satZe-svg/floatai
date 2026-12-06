@@ -10,12 +10,13 @@ data class Msg(val role: String, val text: String, val image: String? = null)
 
 object Prefs {
     const val DEFAULT_MENU = "chat,screen,crop,mic,sound,quick,hide,app"
-    val DEFAULT_PROMPTS = """Jelaskan layar = Jelaskan apa yang ada di layar ini.
-   Terjemahkan = Terjemahkan teks yang terlihat di layar ke bahasa Indonesia.
-   Ringkas = Ringkas isi layar ini.
-   Balas pesan = Buatkan balasan yang sesuai dengan pesan di layar ini.
-   Kerjakan soal = Selesaikan soal pada gambar ini langkah demi langkah.
-    """.trimIndent()
+    val DEFAULT_PROMPTS = """
+Jelaskan layar = Jelaskan apa yang ada di layar ini.
+Terjemahkan = Terjemahkan teks yang terlihat di layar ke bahasa Indonesia.
+Ringkas = Ringkas isi layar ini.
+Balas pesan = Buatkan balasan yang sesuai dengan pesan di layar ini.
+Kerjakan soal = Selesaikan soal pada gambar ini langkah demi langkah.
+""".trimIndent()
     private fun sp(c: Context) = c.getSharedPreferences("floatai", 0)
     fun int(c: Context, k: String, d: Int) = sp(c).getInt(k, d)
     fun bool(c: Context, k: String, d: Boolean) = sp(c).getBoolean(k, d)
