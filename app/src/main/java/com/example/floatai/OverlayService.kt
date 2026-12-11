@@ -48,7 +48,7 @@ class OverlayService : Service() {
     private lateinit var voice: Voice
     private var alive = true
 
-    // Main AI Dock
+    // Main AI Dock (Zero-Detach Gesture Architecture)
     private lateinit var dock: FrameLayout
     private lateinit var main: View
     private var waifuBubble: FrameLayout? = null
@@ -66,7 +66,7 @@ class OverlayService : Service() {
     private val idle = Runnable { peek() }
     private val autoCollapse = Runnable { collapse() }
 
-    // Dedicated Soundboard Floating Dock (True One-Swipe-to-Play)
+    // Dedicated Soundboard Floating Dock (Zero-Detach Gesture Architecture)
     private var sbDock: FrameLayout? = null
     private var sbMainBtn: View? = null
     private lateinit var sbDockLp: WindowManager.LayoutParams
@@ -164,7 +164,6 @@ class OverlayService : Service() {
         return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
     }
 
-    // Pure Math Hit-Testing berdasarkan koordinat absolut layar tujuan (anti-lag saat WindowManager baru mekar)
     private fun findBestTargetIndex(centers: List<PointF>, rawX: Float, rawY: Float, hitRadiusPx: Float): Int {
         var bestIdx = -1
         var bestDist = Float.MAX_VALUE
@@ -380,7 +379,7 @@ class OverlayService : Service() {
         else startForeground(1, n)
     }
 
-    // ------------------------------------------------------------------ dock utama (True One-Motion Swipe-to-Select)
+    // ------------------------------------------------------------------ dock utama (Zero-Detach One-Motion Swipe)
     private fun itemDefs() = listOf(
         ItemDef("chat", "chat", "Chat") { openChat() },
         ItemDef("screen", "camera", "Tanya layar penuh") { openChat { askScreen(crop = false) } },
@@ -429,21 +428,24 @@ class OverlayService : Service() {
         activeMenuDefs = ArrayList(active)
         menuBtns.clear()
         active.forEach { it0 ->
-            menuBtns.add(FrameLayout(this).apply {
+            val b = FrameLayout(this).apply {
+                visibility = View.GONE
                 background = Ui.oval(T.surface, T.a1(this@OverlayService), dp(2))
                 addView(Ui.icon(this@OverlayService, it0.icon, miniDp * 0.46f, T.text), FrameLayout.LayoutParams(dp(miniDp * 0.46f), dp(miniDp * 0.46f), Gravity.CENTER))
                 setOnClickListener { collapse(); it0.act() }
                 setOnLongClickListener { toast(it0.label); true }
-            })
+            }
+            menuBtns.add(b)
+            dock.addView(b, FrameLayout.LayoutParams(miniPx, miniPx, Gravity.TOP or Gravity.START))
         }
-        dock.addView(main, FrameLayout.LayoutParams(S, S).apply { gravity = Gravity.TOP or Gravity.START })
+        dock.addView(main, FrameLayout.LayoutParams(S, S, Gravity.TOP or Gravity.START))
+
         val sz = screen()
         homeX = Prefs.int(this, "bubbleX", sz.x - S - dp(4)).coerceIn(0, maxOf(0, sz.x - S))
         val y0 = Prefs.int(this, "bubbleY", (sz.y * 0.4f).toInt()).coerceIn(sbH(), maxOf(sbH(), sz.y - S - dp(24)))
 
         dockLp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            S, S,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -500,7 +502,7 @@ class OverlayService : Service() {
                             expand(instant = true, fromSwipe = true)
                         }
                         if (swipeExpanded && menuTargetScreenCenters.isNotEmpty()) {
-                            val hitRadius = miniPx * 0.90f
+                            val hitRadius = miniPx * 0.95f
                             val bestIdx = findBestTargetIndex(menuTargetScreenCenters, e.rawX, e.rawY, hitRadius)
                             if (bestIdx != hoveredIdx) {
                                 hoveredIdx = bestIdx
@@ -523,7 +525,7 @@ class OverlayService : Service() {
                         isDraggingPos = false
                         endDrag()
                     } else if (swipeExpanded) {
-                        val hitRadius = miniPx * 1.0f
+                        val hitRadius = miniPx * 1.05f
                         val finalIdx = if (hoveredIdx >= 0) hoveredIdx else findBestTargetIndex(menuTargetScreenCenters, e.rawX, e.rawY, hitRadius)
                         swipeExpanded = false
                         resetHoverVisuals()
@@ -668,6 +670,7 @@ class OverlayService : Service() {
         return cands.firstOrNull { over(it) == 0f } ?: cands.minByOrNull { over(it) } ?: emptyList()
     }
 
+    // TANPA removeAllViews()! Main tetap di posisinya, window dock diperluas ke penuh layar sementara
     private fun expand(instant: Boolean = false, fromSwipe: Boolean = false) {
         if (expanded || !dockReady) return
         val S = bubblePx(); val m = miniPx; val n = menuBtns.size
@@ -678,28 +681,23 @@ class OverlayService : Service() {
         if (offs.size < n) return
 
         menuTargetScreenCenters = offs.map { PointF(centerX + it.x, centerY + it.y) }
+        val sz = screen()
 
-        val lefts = IntArray(n) { (S / 2f + offs[it].x - m / 2f).roundToInt() }
-        val tops = IntArray(n) { (S / 2f + offs[it].y - m / 2f).roundToInt() }
-        val minX = min(0, lefts.minOrNull() ?: 0); val minY = min(0, tops.minOrNull() ?: 0)
-        dock.removeAllViews()
+        // Ubah window dock menjadi seukuran layar tanpa melepas view apa pun
+        dockLp.x = 0; dockLp.y = 0
+        dockLp.width = sz.x; dockLp.height = sz.y
+        (main.layoutParams as FrameLayout.LayoutParams).apply {
+            leftMargin = preX; topMargin = preY
+        }
+
         menuBtns.forEachIndexed { i, b ->
             b.isClickable = !fromSwipe
             b.isEnabled = !fromSwipe
-            dock.addView(b, FrameLayout.LayoutParams(m, m).apply {
-                gravity = Gravity.TOP or Gravity.START
-                leftMargin = lefts[i] - minX
-                topMargin = tops[i] - minY
-            })
-        }
-        dock.addView(main, FrameLayout.LayoutParams(S, S).apply {
-            gravity = Gravity.TOP or Gravity.START
-            leftMargin = -minX
-            topMargin = -minY
-        })
-        dockLp.x = preX + minX; dockLp.y = preY + minY
-        upd(); expanded = true
-        menuBtns.forEachIndexed { i, b ->
+            b.visibility = View.VISIBLE
+            (b.layoutParams as FrameLayout.LayoutParams).apply {
+                leftMargin = (centerX + offs[i].x - m / 2f).roundToInt()
+                topMargin = (centerY + offs[i].y - m / 2f).roundToInt()
+            }
             if (instant) {
                 b.alpha = 1f; b.scaleX = 1f; b.scaleY = 1f; b.translationX = 0f; b.translationY = 0f
             } else {
@@ -708,6 +706,9 @@ class OverlayService : Service() {
                     .setStartDelay(i * 20L).setDuration(180).setInterpolator(OvershootInterpolator(1.1f)).start()
             }
         }
+        dock.requestLayout()
+        upd()
+        expanded = true
         ui.removeCallbacks(idle); ui.removeCallbacks(autoCollapse); ui.postDelayed(autoCollapse, 8000)
     }
 
@@ -715,35 +716,60 @@ class OverlayService : Service() {
         if (!expanded || !dockReady) return
         expanded = false; ui.removeCallbacks(autoCollapse)
         menuTargetScreenCenters = emptyList()
+        val S = bubblePx()
         menuBtns.forEach {
             it.animate().cancel()
+            it.visibility = View.GONE
             it.alpha = 1f; it.scaleX = 1f; it.scaleY = 1f; it.translationX = 0f; it.translationY = 0f
             it.isClickable = true; it.isEnabled = true
         }
-        dock.removeAllViews()
-        dock.addView(main, FrameLayout.LayoutParams(bubblePx(), bubblePx()).apply { gravity = Gravity.TOP or Gravity.START })
-        dockLp.x = preX; dockLp.y = preY; upd(); scheduleIdle()
+        (main.layoutParams as FrameLayout.LayoutParams).apply {
+            leftMargin = 0; topMargin = 0
+        }
+        dockLp.width = S; dockLp.height = S
+        dockLp.x = preX; dockLp.y = preY
+        dock.requestLayout()
+        upd()
+        scheduleIdle()
     }
 
-    // ------------------------------------------------------------------ Tombol Melayang Soundboard (True One-Swipe-to-Play)
+    // ------------------------------------------------------------------ Tombol Melayang Soundboard (Zero-Detach One-Swipe)
     @SuppressLint("ClickableViewAccessibility")
     private fun buildSbDock() {
         if (sbDockReady || !Settings.canDrawOverlays(this)) return
         val S = dp(Prefs.int(this, "sbBubbleSize", 50))
+        val pillW = dp(88); val pillH = dp(36)
         val container = FrameLayout(this).apply { alpha = baseAlpha() }
+
+        val sounds = Prefs.sounds(this).take(6)
+        sbRadialSounds = sounds
+        sbRadialBtns.clear()
+        sounds.forEach { s ->
+            val chip = FrameLayout(this).apply {
+                visibility = View.GONE
+                background = if (s.color > 0) GradientDrawable(GradientDrawable.Orientation.TL_BR, T.pair(s.color - 1)).apply { cornerRadius = dp(18).toFloat() }
+                             else Ui.rect(this@OverlayService, T.surface, 18, T.a1(this@OverlayService))
+                addView(Ui.tv(this@OverlayService, s.name, 11f, Color.WHITE, true).apply {
+                    gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(8), 0, dp(8), 0)
+                }, FrameLayout.LayoutParams(-1, -1))
+                setOnClickListener { collapseSbDock(); Sounds.play(this@OverlayService, s) }
+            }
+            sbRadialBtns.add(chip)
+            container.addView(chip, FrameLayout.LayoutParams(pillW, pillH, Gravity.TOP or Gravity.START))
+        }
+
         val btn = FrameLayout(this).apply {
             background = Ui.oval(T.surface, T.a1(this@OverlayService), dp(2))
             addView(Ui.icon(this@OverlayService, "music", 24f, T.a1(this@OverlayService)), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
         }
-        container.addView(btn, FrameLayout.LayoutParams(S, S).apply { gravity = Gravity.TOP or Gravity.START })
+        container.addView(btn, FrameLayout.LayoutParams(S, S, Gravity.TOP or Gravity.START))
 
         val sz = screen()
         val initX = Prefs.int(this, "sbBubbleX", dp(8)).coerceIn(0, maxOf(0, sz.x - S))
         val initY = Prefs.int(this, "sbBubbleY", (sz.y * 0.55f).toInt()).coerceIn(sbH(), maxOf(sbH(), sz.y - S - dp(24)))
 
         sbDockLp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            S, S,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -790,7 +816,7 @@ class OverlayService : Service() {
                             expandSbDock(fromSwipe = true)
                         }
                         if (isSwipingSound && sbTargetScreenCenters.isNotEmpty()) {
-                            val best = findBestTargetIndex(sbTargetScreenCenters, e.rawX, e.rawY, dp(52).toFloat())
+                            val best = findBestTargetIndex(sbTargetScreenCenters, e.rawX, e.rawY, dp(54).toFloat())
                             if (best != sbHoveredIdx) {
                                 sbHoveredIdx = best
                                 if (best >= 0 && Prefs.bool(this, "haptic", true)) {
@@ -816,7 +842,7 @@ class OverlayService : Service() {
                         sbDockLp.x = tx; sbDockLp.y = ty; updSb()
                         Prefs.put(this, "sbBubbleX", tx); Prefs.put(this, "sbBubbleY", ty)
                     } else if (isSwipingSound) {
-                        val finalChoice = if (sbHoveredIdx >= 0) sbHoveredIdx else findBestTargetIndex(sbTargetScreenCenters, e.rawX, e.rawY, dp(56).toFloat())
+                        val finalChoice = if (sbHoveredIdx >= 0) sbHoveredIdx else findBestTargetIndex(sbTargetScreenCenters, e.rawX, e.rawY, dp(58).toFloat())
                         isSwipingSound = false
                         collapseSbDock()
                         if (e.actionMasked == MotionEvent.ACTION_UP && finalChoice in sbRadialSounds.indices) {
@@ -840,46 +866,39 @@ class OverlayService : Service() {
         val container = sbDock ?: return
         val btn = sbMainBtn ?: return
         if (sbExpanded || !sbDockReady) return
-        val sounds = Prefs.sounds(this).take(6)
-        if (sounds.isEmpty()) { toast("Belum ada suara di Soundboard"); return }
+        if (sbRadialSounds.isEmpty()) { toast("Belum ada suara di Soundboard"); return }
 
-        sbRadialSounds = sounds
-        sbRadialBtns.clear()
         val S = dp(Prefs.int(this, "sbBubbleSize", 50))
         val pillW = dp(88); val pillH = dp(36)
         sbPreX = sbDockLp.x; sbPreY = sbDockLp.y
         val centerX = sbPreX + S / 2f
         val centerY = sbPreY + S / 2f
 
-        val offs = calcOffsetsFor(centerX, centerY, S.toFloat(), pillW.toFloat(), sounds.size, 2)
-        if (offs.size < sounds.size) return
+        val offs = calcOffsetsFor(centerX, centerY, S.toFloat(), pillW.toFloat(), sbRadialSounds.size, 2)
+        if (offs.size < sbRadialSounds.size) return
 
         sbTargetScreenCenters = offs.map { PointF(centerX + it.x, centerY + it.y) }
+        val sz = screen()
 
-        val lefts = IntArray(sounds.size) { (S / 2f + offs[it].x - pillW / 2f).roundToInt() }
-        val tops = IntArray(sounds.size) { (S / 2f + offs[it].y - pillH / 2f).roundToInt() }
-        val minX = min(0, lefts.minOrNull() ?: 0); val minY = min(0, tops.minOrNull() ?: 0)
-
-        container.removeAllViews()
-        sounds.forEachIndexed { i, s ->
-            val chip = FrameLayout(this).apply {
-                isClickable = !fromSwipe
-                isEnabled = !fromSwipe
-                background = if (s.color > 0) GradientDrawable(GradientDrawable.Orientation.TL_BR, T.pair(s.color - 1)).apply { cornerRadius = dp(18).toFloat() }
-                             else Ui.rect(this@OverlayService, T.surface, 18, T.a1(this@OverlayService))
-                addView(Ui.tv(this@OverlayService, s.name, 11f, Color.WHITE, true).apply {
-                    gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(8), 0, dp(8), 0)
-                }, FrameLayout.LayoutParams(-1, -1))
-                setOnClickListener { collapseSbDock(); Sounds.play(this@OverlayService, s) }
-            }
-            sbRadialBtns.add(chip)
-            container.addView(chip, FrameLayout.LayoutParams(pillW, pillH).apply {
-                gravity = Gravity.TOP or Gravity.START; leftMargin = lefts[i] - minX; topMargin = tops[i] - minY
-            })
+        sbDockLp.x = 0; sbDockLp.y = 0
+        sbDockLp.width = sz.x; sbDockLp.height = sz.y
+        (btn.layoutParams as FrameLayout.LayoutParams).apply {
+            leftMargin = sbPreX; topMargin = sbPreY
         }
-        container.addView(btn, FrameLayout.LayoutParams(S, S).apply { gravity = Gravity.TOP or Gravity.START; leftMargin = -minX; topMargin = -minY })
-        sbDockLp.x = sbPreX + minX; sbDockLp.y = sbPreY + minY
-        updSb(); sbExpanded = true
+
+        sbRadialBtns.forEachIndexed { i, chip ->
+            chip.isClickable = !fromSwipe
+            chip.isEnabled = !fromSwipe
+            chip.visibility = View.VISIBLE
+            chip.scaleX = 1f; chip.scaleY = 1f
+            (chip.layoutParams as FrameLayout.LayoutParams).apply {
+                leftMargin = (centerX + offs[i].x - pillW / 2f).roundToInt()
+                topMargin = (centerY + offs[i].y - pillH / 2f).roundToInt()
+            }
+        }
+        container.requestLayout()
+        updSb()
+        sbExpanded = true
     }
 
     private fun collapseSbDock() {
@@ -887,11 +906,19 @@ class OverlayService : Service() {
         val btn = sbMainBtn ?: return
         if (!sbExpanded || !sbDockReady) return
         sbExpanded = false; sbHoveredIdx = -1; sbTargetScreenCenters = emptyList()
-        sbRadialBtns.forEach { it.isClickable = true; it.isEnabled = true }
         val S = dp(Prefs.int(this, "sbBubbleSize", 50))
-        container.removeAllViews()
-        container.addView(btn, FrameLayout.LayoutParams(S, S).apply { gravity = Gravity.TOP or Gravity.START })
-        sbDockLp.x = sbPreX; sbDockLp.y = sbPreY; updSb()
+        sbRadialBtns.forEach {
+            it.visibility = View.GONE
+            it.scaleX = 1f; it.scaleY = 1f
+            it.isClickable = true; it.isEnabled = true
+        }
+        (btn.layoutParams as FrameLayout.LayoutParams).apply {
+            leftMargin = 0; topMargin = 0
+        }
+        sbDockLp.width = S; sbDockLp.height = S
+        sbDockLp.x = sbPreX; sbDockLp.y = sbPreY
+        container.requestLayout()
+        updSb()
     }
 
     private fun removeSbDock() {
