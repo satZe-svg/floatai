@@ -230,7 +230,10 @@ class OverlayService : Service() {
         val land = isLandscape()
         val handle = FrameLayout(this).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) }
         val pill = View(this).apply {
-            background = GradientDrawable().apply { setColor(0x88FFFFFF.toInt()); cornerRadius = dp(4).toFloat() }
+            background = GradientDrawable().apply {
+                setColor(0x88FFFFFF.toInt())
+                cornerRadius = dp(4).toFloat()
+            }
         }
         val pillLp = if (land) FrameLayout.LayoutParams(dp(5), dp(44), Gravity.CENTER)
                      else FrameLayout.LayoutParams(dp(48), dp(5), Gravity.CENTER)
@@ -244,7 +247,10 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     startRaw = if (land) e.rawX else e.rawY
                     startDim = if (land) lp.width else lp.height
-                    pill.background = GradientDrawable().apply { setColor(T.a1(this@OverlayService)); cornerRadius = dp(4).toFloat() }
+                    pill.background = GradientDrawable().apply {
+                        setColor(T.a1(this@OverlayService).toInt())
+                        cornerRadius = dp(4).toFloat()
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -259,7 +265,10 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    pill.background = GradientDrawable().apply { setColor(0x88FFFFFF.toInt()); cornerRadius = dp(4).toFloat() }
+                    pill.background = GradientDrawable().apply {
+                        setColor(0x88FFFFFF.toInt())
+                        cornerRadius = dp(4).toFloat()
+                    }
                     if (land) Prefs.put(this, prefKeyLand, ((lp.width.toFloat() / sz.x) * 100).roundToInt().coerceIn(30, 85))
                     else Prefs.put(this, prefKeyPortrait, ((lp.height.toFloat() / sz.y) * 100).roundToInt().coerceIn(35, 92))
                     true
@@ -1767,4 +1776,38 @@ class OverlayService : Service() {
             Prefs.put(this, "sbFloat", it)
             if (it) buildSbDock() else removeSbDock()
         })
-        body.addView(Ui.sliderRow(this, "Ukuran tombol soundboard", 3
+        body.addView(Ui.sliderRow(this, "Ukuran tombol soundboard", 36, 84, Prefs.int(this, "sbBubbleSize", 50), " dp", {}, { Prefs.put(this, "sbBubbleSize", it); removeSbDock(); if (Prefs.bool(this, "sbFloat", false)) buildSbDock() }))
+
+        body.addView(Ui.tv(this, "Layar, Suara & Lainnya", 15f, T.a1(this), true).apply { setPadding(0, dp(12), 0, dp(4)) })
+        body.addView(Ui.switchRow(this, "Balon Komentar Otomatis", "Komentar layar tiap interval", Prefs.bool(this, "ambientOn", false)) {
+            Prefs.put(this, "ambientOn", it)
+            if (it) scheduleAmbientComment() else stopAmbientComment()
+        })
+        body.addView(Ui.sliderRow(this, "Interval komentar", 15, 120, Prefs.int(this, "ambientSec", 45), " dtk", {}, {
+            Prefs.put(this, "ambientSec", it)
+            if (Prefs.bool(this, "ambientOn", false)) scheduleAmbientComment()
+        }))
+        body.addView(Ui.switchRow(this, "Otomatis Terjemahkan Saat Crop", "Terjemahkan teks setelah crop", Prefs.bool(this, "autoTranslateCrop", true)) {
+            Prefs.put(this, "autoTranslateCrop", it)
+        })
+        body.addView(Ui.switchRow(this, "Layar live", "Kirim layar di setiap pesan", Prefs.bool(this, "live", false)) {
+            Prefs.put(this, "live", it); refreshNotif()
+            if (it && !grabber.active) askProjection(null)
+        })
+        body.addView(Ui.switchRow(this, "Pantau clipboard", "Tawarkan bantuan saat menyalin teks", Prefs.bool(this, "clipWatch", false)) {
+            Prefs.put(this, "clipWatch", it)
+        })
+        body.addView(Ui.switchRow(this, "Bacakan balasan", null, Prefs.bool(this, "speak", false)) { Prefs.put(this, "speak", it) })
+        body.addView(Ui.ghost(this, "Sembunyikan tombol melayang") { closeQuick(); setHidden(true) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        container.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = true; addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+        wm.addView(p, panelLp(quickPanelSize(), false)); quickPanel = p; Ui.animIn(p); applyDock()
+    }
+
+    private fun closeQuick(anim: Boolean = true) {
+        val p = quickPanel ?: return
+        quickPanel = null
+        val fin = { try { wm.removeView(p) } catch (_: Exception) {}; applyDock(); scheduleIdle() }
+        if (anim) p.animate().alpha(0f).translationY(30f).setDuration(140).withEndAction { fin() }.start() else fin()
+    }
+}
