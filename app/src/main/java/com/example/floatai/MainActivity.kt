@@ -37,7 +37,7 @@ class MainActivity : Activity() {
                 "Perbaikan Sentuhan Layar: layar di luar tombol/menu kembali bisa digerakkan normal saat float apps menyala.",
                 "Pengaturan Terkategori: memisahkan kategori 'Menu UI', 'Karakter Roshidere & Mode Game', 'Tombol Float Apps', dan 'Tombol Soundboard'."
             )
-        )
+        ),
         ReleaseNote(
             "v7.0", "TERBARU • GAMING & GESTURE UPDATE", "Desember 2026",
             listOf(
