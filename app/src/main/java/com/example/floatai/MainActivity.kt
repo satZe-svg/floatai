@@ -28,6 +28,16 @@ class MainActivity : Activity() {
     private class ReleaseNote(val ver: String, val tag: String, val date: String, val items: List<String>)
 
     private val changelog = listOf(
+         ReleaseNote(
+            "v8.0", "TERBARU • GAMING & GESTURE UPDATE", "Desember 2026",
+            listOf(
+                "Karakter Roshidere (`RoshidereAvatarView.kt`): mengganti daftar karakter menjadi **Yuki** (manja & jail), **Masha** (keibuan & hangat), dan **Alya** (tsundere).",
+                "Reaksi Ketuk Lokal: mengetuk karakter memunculkan gelembung ucapan di atas kepala karakter secara lokal tanpa memakai kuota API AI.",
+                "Tata Letak Terpisah & Chat Transparan: karakter berdiri di sisi kiri/kanan dengan kotak chat berlatar transparan agar tidak menutupi avatar, serta otomatis nonaktif saat Landscape atau 'Mode Game'.",
+                "Perbaikan Sentuhan Layar: layar di luar tombol/menu kembali bisa digerakkan normal saat float apps menyala.",
+                "Pengaturan Terkategori: memisahkan kategori 'Menu UI', 'Karakter Roshidere & Mode Game', 'Tombol Float Apps', dan 'Tombol Soundboard'."
+            )
+        )
         ReleaseNote(
             "v7.0", "TERBARU • GAMING & GESTURE UPDATE", "Desember 2026",
             listOf(
